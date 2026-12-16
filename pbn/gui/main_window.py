@@ -12,14 +12,15 @@ from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QLabel, QLis
                                QMainWindow, QMenu, QMessageBox, QScrollArea, QTabWidget,
                                QToolBar)
 
-from ..core import cleanup, paint, quantize, render, resample
+from ..core import cleanup, paint, pipeline, quantize, render, resample
+from ..core import vector as vec
 from ..core import mask as masks
 from ..core.export import export, placement, write_color_key
 from ..core.fit import figure_box, figure_hull
 from ..core.history import History
 from ..core.model import EXCLUDED, DocumentState, Settings, hex_color
 from ..core.project_io import load_project, save_project
-from ..core.vectorize import build_drawing, remove_unnumberable
+from ..core.vectorize import remove_unnumberable
 from . import workers
 from .canvas import BRUSH, CLICK, PAN, ImageCanvas
 from .cleanup_panel import CleanupPanel
@@ -28,6 +29,7 @@ from .mask_panel import MaskPanel
 from .palette_panel import PalettePanel
 from .quantize_panel import QuantizePanel
 from .size_panel import SizePanel
+from .vector_panel import VectorPanel
 
 VIEWS = [
     ("original", "Original + mask"),
@@ -47,7 +49,7 @@ APP = "Paint by numbers"
 
 
 def _drawing_key(state: DocumentState, s: Settings):
-    return (id(state.labels), s.width_mm, s.simplify_mm, s.smooth, s.smooth_px, s.min_font_mm, s.max_font_mm)
+    return (id(state.labels), id(state.vector), s.width_mm, s.simplify_mm, s.smooth, s.smooth_px, s.min_font_mm, s.max_font_mm)
 
 
 class MainWindow(QMainWindow):
@@ -83,10 +85,13 @@ class MainWindow(QMainWindow):
         self.mask_panel = MaskPanel()
         self.quantize_panel = QuantizePanel()
         self.cleanup_panel = CleanupPanel()
+        self.vector_panel = VectorPanel()
         left = QTabWidget()
         left.addTab(self._scroll(self.mask_panel), "1. Mask")
         left.addTab(self._scroll(self.quantize_panel), "2. Colors")
         left.addTab(self._scroll(self.cleanup_panel), "3. Clean up")
+        left.addTab(self._scroll(self.vector_panel), "4. Vector")
+        self.left_tabs = left
         self._dock("Image", left, Qt.DockWidgetArea.LeftDockWidgetArea)
 
         # Right: size & export, palette, history.
@@ -95,7 +100,7 @@ class MainWindow(QMainWindow):
         self.history_list = QListWidget()
         self.history_list.currentRowChanged.connect(self._history_jump)
         right = QTabWidget()
-        right.addTab(self._scroll(self.size_panel), "4. Size && export")
+        right.addTab(self._scroll(self.size_panel), "5. Size && export")
         right.addTab(self.palette_panel, "Palette")
         right.addTab(self.history_list, "History")
         self._dock("Output", right, Qt.DockWidgetArea.RightDockWidgetArea)
@@ -113,6 +118,8 @@ class MainWindow(QMainWindow):
         self.cleanup_panel.paintToolChanged.connect(self._paint_tool_changed)
         self.cleanup_panel.paintBrushChanged.connect(lambda _: self._update_brush())
         self.cleanup_panel.paintColorChanged.connect(self._update_brush)
+        self.vector_panel.vectorizeRequested.connect(self._vectorize)
+        self.vector_panel.opRequested.connect(self._vector_op)
         self.palette_panel.recolorRequested.connect(self._recolor_palette)
         self.palette_panel.mergeRequested.connect(self._merge_palette)
         self.palette_panel.selected.connect(self._palette_selected)
@@ -239,10 +246,24 @@ class MainWindow(QMainWindow):
     def _refresh(self):
         s = self.state
         has_labels = s is not None and s.labels is not None and len(s.palette) > 0
-        self.palette_panel.set_state(s.labels if has_labels else None, s.palette if s else ())
+        self.palette_panel.set_state(
+            s.labels if has_labels else None, s.palette if s else (),
+            s.vector.patch_counts(len(s.palette)) if has_labels and s.vector is not None else None)
         self.patch_count.setText(self.palette_panel.total.text().replace("<b>", "").replace(
             "</b>", "") if has_labels else "")
         self.cleanup_panel.set_palette(s.palette if s else ())
+        self.vector_panel.set_palette(s.palette if s else ())
+        vector_stage = pipeline.stage(s) == "vector"
+        self.vector_panel.set_stage(has_labels, vector_stage,
+                                    len(s.vector.faces) if vector_stage else 0)
+        if vector_stage and self._paint_active():
+            self.cleanup_panel.paint_tools.button(0).click()
+        if vector_stage and self.mask_panel.tool() != "pan":
+            self.mask_panel.tools.button(0).click()
+        for i in range(3):  # pixel steps are locked while there are shapes
+            self.left_tabs.widget(i).setEnabled(not vector_stage)
+            self.left_tabs.setTabToolTip(i, "Undo Vectorize to change the pixels"
+                                         if vector_stage else "")
         self.cleanup_panel.set_scale(self.mm_per_px())
         self.mask_panel.set_scale(self.mm_per_px())
         if self._highlight is not None and (s is None or self._highlight >= len(s.palette)):
@@ -282,21 +303,40 @@ class MainWindow(QMainWindow):
             self.canvas.set_image(render.render_mask(self.source, s.mask, self.view_style))
             return
         labels = np.asarray(s.labels)
+        scale = preview_scale(labels.shape)
         if mode in ("numbers", "painted"):
             d = self.drawing()
             if d is not None:
-                scale = preview_scale(labels.shape)
                 img = render.render_drawing(d, labels, s.palette, self.mm_per_px(), scale,
                                             colored=mode == "painted", highlight=self._highlight,
-                                            style=self.view_style)
+                                            style=self.view_style, fill=self._fine_labels(scale))
                 self.canvas.set_image(img, scale)
                 return
             self._request_drawing()
+        if s.vector is not None:
+            # The shapes drawn at preview resolution, so their edges stay smooth.
+            fine = self._fine_labels(scale)
+            img = render.render_labels(fine, s.palette, self.view_style, scale)
+            if self._highlight is not None:
+                sel = fine == self._highlight
+                img[sel] = (img[sel] * 0.4 + np.array([255, 200, 0]) * 0.6).astype(np.uint8)
+            self.canvas.set_image(img, scale)
+            return
         img = render.render_labels(labels, s.palette, self.view_style)
         if self._highlight is not None:
             sel = labels == self._highlight
             img[sel] = (img[sel] * 0.4 + np.array([255, 200, 0]) * 0.6).astype(np.uint8)
         self.canvas.set_image(img)
+
+    def _fine_labels(self, scale: float):
+        """The shapes rasterized at `scale` (cached per shapes), or None without shapes."""
+        s = self.state
+        if s is None or s.vector is None:
+            return None
+        key = (id(s.vector), scale)
+        if getattr(self, "_fine", (None, None))[0] != key:
+            self._fine = (key, vec.rasterize(s.vector, scale))
+        return self._fine[1]
 
     # ------------------------------------------------------------ display settings
     @staticmethod
@@ -337,7 +377,7 @@ class MainWindow(QMainWindow):
             return  # rebuilt when the running task finishes
         s, settings = self.state, self.settings
         key = _drawing_key(s, settings)
-        task = workers.Task(build_drawing, np.asarray(s.labels), settings)
+        task = workers.Task(pipeline.build, s, settings)
         self._drawing_task = task
         self.statusBar().showMessage("Building lines and numbers…")
 
@@ -512,7 +552,7 @@ class MainWindow(QMainWindow):
         s, settings, d0 = self.state, self.settings, self.drawing()
 
         def work():
-            d = d0 or build_drawing(np.asarray(s.labels), settings)
+            d = d0 or pipeline.build(s, settings)
             write_color_key(path, s, d, settings, stem)
             return path
 
@@ -522,6 +562,10 @@ class MainWindow(QMainWindow):
     def _resample(self, factor: float, method: str):
         s = self.state
         if s is None or s.source is None:
+            return
+        if s.vector is not None:
+            QMessageBox.information(self, APP, "The figure is vectorized. Undo Vectorize to "
+                                               "resample the pixels.")
             return
         h, w = resample.new_shape(s.source.shape, factor)
         if h * w > 60e6:
@@ -727,9 +771,96 @@ class MainWindow(QMainWindow):
 
     def _merge_palette(self, keep: int, merge: list):
         s = self.state
+        if s.vector is not None:
+            vm = s.vector
+            faces = [(p, keep if c in merge else c) for p, c in vm.faces]
+            self._run(f"Merge {len(merge) + 1} colors",
+                      lambda: pipeline.with_vector(s, vec.rebuild(faces, vm.shape, base=vm),
+                                                   f"Merge {len(merge) + 1} colors"),
+                      self._commit)
+            return
         labels = np.asarray(s.labels)
         self._labels_changed(f"Merge {len(merge) + 1} colors",
                              cleanup.merge_colors, labels, s.palette, keep, merge)
+
+    # ------------------------------------------------------------ vector stage
+    def _vectorize(self):
+        s, settings = self.state, self.settings
+        if not self._has_labels() or s.vector is not None:
+            return
+
+        def done(state):
+            self._commit(state)
+            self.left_tabs.setCurrentIndex(3)  # the pixel tabs are locked now
+            if self.view.currentData() == "original":
+                self.view.setCurrentIndex(1)
+
+        self._run("Vectorizing", pipeline.vectorize, done, s, settings)
+
+    def _vector_op(self, op: str, value: float, target):
+        s = self.state
+        if s is None or s.vector is None:
+            return
+        vm, mm = s.vector, self.mm_per_px()
+        px = value / mm  # sizes in the panel are mm
+        what = f" ({target + 1})" if target is not None else ""
+        if op == "remove_small":
+            fn, desc = (lambda: vec.remove_small(vm, value / mm ** 2, target),
+                        f"Remove patches < {value:g} mm²{what}")
+        elif op == "unnumbered":
+            size = self.settings.min_font_mm
+            fn, desc = (lambda: vec.remove_unnumberable(vm, mm, size, target),
+                        f"Remove patches too small for a {size:g} mm number{what}")
+        elif op in ("grow", "shrink", "open", "close"):
+            f = {"grow": vec.grow_color, "shrink": vec.shrink_color, "open": vec.open_color,
+                 "close": vec.close_color}[op]
+            name = {"grow": "Grow", "shrink": "Shrink", "open": "Remove thin parts of",
+                    "close": "Fill notches of"}[op]
+            fn, desc = lambda: f(vm, target, px), f"{name} color {target + 1} by {value:g} mm"
+        elif op == "outline":
+            fn, desc = (lambda: vec.offset_outline(vm, px),
+                        f"{'Grow' if value > 0 else 'Shrink'} outline {abs(value):g} mm")
+        elif op == "smooth":
+            fn, desc = lambda: vec.smooth_borders(vm, value, target), f"Smooth borders{what}"
+        else:
+            return
+        self._run(desc, lambda: pipeline.with_vector(s, fn(), desc), self._commit)
+
+    def _face_edit(self, description: str, fn):
+        s = self.state
+        try:
+            vm = fn(s.vector)
+        except ValueError as err:
+            QMessageBox.warning(self, APP, str(err))
+            return
+        self._commit(pipeline.with_vector(s, vm, description))
+
+    def _vector_menu(self, y: int, x: int, pos):
+        s = self.state
+        i = s.vector.face_at(x + 0.5, y + 0.5)
+        if i is None:
+            return
+        c = s.vector.faces[i][1]
+        menu = QMenu(self)
+        area = s.vector.faces[i][0].area * self.mm_per_px() ** 2
+        menu.addAction(f"Color {c + 1}: {hex_color(s.palette[c])}   ({area:.0f} mm²)").setEnabled(False)
+        sub = menu.addMenu("Paint this patch as")
+        from .widgets import color_icon
+        for k, col in enumerate(s.palette):
+            if k != c:
+                sub.addAction(color_icon(col), f"{k + 1}: {hex_color(col)}").triggered.connect(
+                    lambda _=False, k=k: self._face_edit(f"Paint patch as {k + 1}",
+                                                         lambda vm: vec.recolor_face(vm, i, k)))
+        menu.addAction("Merge into its neighbor").triggered.connect(
+            lambda: self._face_edit("Merge patch", lambda vm: vec.merge_face(vm, i)))
+        menu.addAction("Remove from the figure").triggered.connect(
+            lambda: self._face_edit("Remove patch", lambda vm: vec.delete_face(vm, i)))
+        menu.addSeparator()
+        menu.addAction("Recolor this palette color…").triggered.connect(
+            lambda: self.palette_panel.recolor(c))
+        menu.addAction("Use color in the Vector tab").triggered.connect(
+            lambda: self.vector_panel.select_color(c))
+        menu.exec(pos)
 
     def _palette_selected(self, index: int):
         # Highlights and sets the paint color. The cleanup target is chosen in the Clean up
@@ -798,6 +929,9 @@ class MainWindow(QMainWindow):
         if not self._has_labels():
             return
         s = self.state
+        if s.vector is not None:
+            self._vector_menu(y, x, pos)
+            return
         c = int(s.labels[y, x])
         if c == EXCLUDED:
             return

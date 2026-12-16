@@ -330,3 +330,89 @@ def test_paint_fix_and_fill_stay_inside_the_figure():
     filled = fill_patch(labels, 20, 25, 0)
     assert (filled[5:35, 20:35] == 0).all() and filled[12, 10] == 2
     assert np.array_equal(fill_patch(labels, 0, 0, 1), labels)  # outside: nothing
+
+
+def _tiling_ok(vm):
+    """No overlaps, no gaps, and every shared border appears once in the lines."""
+    import shapely
+
+    from pbn.core import vector as V
+
+    polys = vm.polygons
+    assert all(p.is_valid for p in polys)
+    assert abs(sum(p.area for p in polys) - vm.figure().area) < 1e-2  # rounding only
+    outline, lines = V.edges(vm)
+    per = sum(p.length for p in polys)
+    inner = sum(shapely.LineString(ln).length for ln in lines)
+    out = sum(shapely.LineString(o).length for o in outline)
+    assert abs(per - (2 * inner + out)) < 1e-6 * per
+
+
+def _blobs():
+    from scipy import ndimage
+
+    rng = np.random.default_rng(3)
+    f = ndimage.gaussian_filter(rng.normal(size=(120, 100)), 6)
+    q = np.digitize(f, np.quantile(f, [0.25, 0.5, 0.75])).astype(np.uint8)
+    yy, xx = np.mgrid[:120, :100]
+    q[((yy - 60) / 57) ** 2 + ((xx - 50) / 47) ** 2 > 1] = EXCLUDED
+    q[50:60, 40:55] = EXCLUDED  # a hole
+    return q
+
+
+def test_vectorize_tiles_the_figure_and_edits_keep_it_exact():
+    from pbn.core import vector as V
+
+    q = _blobs()
+    vm = V.vectorize(q, 1.5)
+    _tiling_ok(vm)
+    assert abs(vm.figure().area - (q != EXCLUDED).sum()) < 0.03 * (q != EXCLUDED).sum()
+    assert len(V.edges(vm)[0]) == 2  # outside and the hole
+    assert (V.rasterize(vm) == q).mean() > 0.9
+    fig = vm.figure().area
+    c = int(np.bincount(vm.colors).argmax())
+    for out in (V.grow_color(vm, c, 2), V.shrink_color(vm, c, 2), V.open_color(vm, c, 1.5),
+                V.close_color(vm, c, 1.5), V.smooth_borders(vm, 2, c)):
+        _tiling_ok(out)
+        assert len(V.edges(out)[0]) == 2           # no gap turned into a hole to cut
+    for out in (V.grow_color(vm, c, 2), V.shrink_color(vm, c, 2), V.open_color(vm, c, 1.5),
+                V.close_color(vm, c, 1.5)):
+        assert abs(out.figure().area - fig) < 0.01  # the outline stays (smoothing moves it)
+    grown = V.grow_color(vm, c, 2)
+    assert grown.areas(4)[c] > vm.areas(4)[c]
+    assert V.shrink_color(vm, c, 2).areas(4)[c] < vm.areas(4)[c]
+    small = V.remove_small(vm, 60)
+    _tiling_ok(small)
+    assert min(p.area for p in small.polygons) >= 60 and abs(small.figure().area - fig) < 1e-3
+    _tiling_ok(V.offset_outline(vm, 2))
+    assert V.offset_outline(vm, 2).figure().area > fig > V.offset_outline(vm, -2).figure().area
+    i = 0
+    merged = V.merge_face(vm, i)
+    assert len(merged.faces) < len(vm.faces) and abs(merged.figure().area - fig) < 1e-3
+    assert V.delete_face(vm, i).figure().area < fig
+    nb = vm.neighbors(i)[0][0]
+    recolored = V.recolor_face(vm, i, vm.faces[nb][1])  # joins its neighbor
+    assert len(recolored.faces) < len(vm.faces)
+    back = V.from_json(V.to_json(vm))
+    assert all(a.equals(b) for a, b in zip(back.polygons, vm.polygons))
+
+
+def test_pixel_edits_drop_the_shapes_and_projects_keep_them(tmp_path):
+    from pbn.core import pipeline
+    from pbn.core.project_io import load_project, save_project
+
+    q = _blobs()
+    st = DocumentState(source=np.zeros(q.shape + (3,), np.uint8), mask=q != EXCLUDED,
+                       labels=q, palette=((255, 0, 0), (0, 255, 0), (0, 0, 255), (9, 9, 9)))
+    assert pipeline.stage(st) == "colors"
+    v = pipeline.vectorize(st, Settings())
+    assert pipeline.stage(v) == "vector" and v.labels.shape == q.shape
+    assert pipeline.stage(v.evolve(palette=v.palette)) == "vector"   # recolor keeps them
+    assert v.evolve(labels=q).vector is None                         # pixel edits drop them
+    d = pipeline.build(v, Settings(width_mm=200))
+    assert len(d.numbers) == len(v.vector.faces) and d.outline and d.lines
+    patches, areas = pipeline.color_stats(v, 2.0)
+    assert patches.sum() == len(v.vector.faces)
+    save_project(str(tmp_path / "p.pbn"), v.source, v, Settings())
+    _, loaded, _ = load_project(str(tmp_path / "p.pbn"))
+    assert loaded.vector is not None and len(loaded.vector.faces) == len(v.vector.faces)

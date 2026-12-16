@@ -13,7 +13,15 @@ Turn an image into a laser-cut paint-by-numbers piece: the outline of the figure
    - **Fill patch**: click a patch to give it the chosen color.
    - Ctrl+click picks the color under the mouse; clicking a color in the Palette tab chooses it too. Only the figure is painted (the outline is the mask's job), and every stroke can be undone.
 4. **Upscale** (in the Size & export tab): resample the working image by a factor, to work on a finer grid with the same base image. **Pixel blocks** turns every pixel into an n × n block. Bilinear, bicubic and Lanczos interpolate the image instead, and the mask and color borders are smoothed rather than blocky. Re-apply the colors afterwards to use the smoother image. Resampling is a history step, so it can be undone. Sizes in px (brush, cleanup) then mean less mm; the mm hints next to them update.
-5. **Size & export**: set the figure size (the size of the figure itself, not of the whole image, so background around it does not count), its rotation on the sheet (**Fit to sheet** makes it as big as the sheet allows, and with **Rotate to fit bigger** it tries every angle), the sheet size, the margin and the range of number heights. Numbers are as big as fits in their region. Numbers that don't fit at the smallest height are shown in red.
+5. **Vector**: **Vectorize** turns the patches into shapes, smoothed with the Smoothing of the Paths section. The shapes tile the figure exactly: neighbors share each border, so every border is one engraved line. The views draw the shapes at screen resolution, and numbers are placed in the final shapes. Then edit the shapes (sizes in mm):
+   - **Remove small patches**: merge patches smaller than an area, or too small for their number, into the neighbor with the longest shared border.
+   - **Grow or shrink a color**, **Remove thin parts** of a color, **Fill notches** in a color. The neighbors give or take the space; the outline stays.
+   - **Outline**: grow or shrink the whole figure.
+   - **Smooth borders** again, all or those of one color.
+   - Right-click a patch to paint it as another color, merge it into its neighbor or remove it from the figure.
+
+   While the figure is vectorized the pixel tabs (Mask, Colors, Clean up) are locked; undo Vectorize to use them again. The shapes are saved in the project.
+6. **Size & export**: set the figure size (the size of the figure itself, not of the whole image, so background around it does not count), its rotation on the sheet (**Fit to sheet** makes it as big as the sheet allows, and with **Rotate to fit bigger** it tries every angle), the sheet size, the margin and the range of number heights. Numbers are as big as fits in their region. Numbers that don't fit at the smallest height are shown in red.
 
 Views (keys 1 to 4): Original + mask, Reduced colors, Paint by numbers, Painted preview. Click a color in the Palette tab, or a patch on the canvas, to highlight that color. The Palette tab counts the patches (areas to paint, one number each) per color and in total. Every step goes into the history (Ctrl+Z / Ctrl+Shift+Z). Projects save as `.pbn`.
 
@@ -48,5 +56,6 @@ Tests: `.venv/bin/pytest`
 
 ## Layout
 
-- `pbn/core/`: the processing code, with no Qt dependency: mask, quantize, cleanup, vectorize (boundary tracing, smoothing, number placement, stroke font), curves (Bézier fitting), toolpath (joining and ordering the laser paths), render, export, history, project I/O.
+- `pbn/core/pipeline.py`: what the document holds at each stage (image, mask, colors, shapes) and the results built from it. Every step is a function from one document state to the next; the drawing, export and statistics use the shapes when there are any and the pixels otherwise, so the steps can be reordered without changing the code that uses the result.
+- `pbn/core/`: the processing code, with no Qt dependency: mask, quantize, cleanup, vectorize (boundary tracing, smoothing, number placement, stroke font), vector (the shapes and their edits), paint (hand painting), curves (Bézier fitting), toolpath (joining and ordering the laser paths), render, export, history, project I/O.
 - `pbn/gui/`: the PySide6 interface.

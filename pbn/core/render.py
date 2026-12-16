@@ -58,11 +58,15 @@ def checker(shape, size: int = 8, style: ViewStyle | None = None) -> np.ndarray:
     return np.where(c[..., None], c2, c1).astype(np.uint8)
 
 
-def render_labels(labels: np.ndarray, palette, style: ViewStyle | None = None) -> np.ndarray:
-    """Reduced colors; excluded pixels as the transparency background."""
+def render_labels(labels: np.ndarray, palette, style: ViewStyle | None = None,
+                  scale: float = 1.0) -> np.ndarray:
+    """Reduced colors; excluded pixels as the transparency background.
+
+    `scale` is pixels of `labels` per working pixel (for finer label maps).
+    """
     style = style or DEFAULT_STYLE
     labels = np.asarray(labels)
-    out = checker(labels.shape, style.checker_size, style)
+    out = checker(labels.shape, style.checker_size * scale, style)
     inc = labels != EXCLUDED
     if palette:
         out[inc] = palette_array(palette)[labels[inc]]
@@ -94,7 +98,8 @@ def _poly(img, pts_px, color, thickness, closed=False):
 def render_drawing(drawing: Drawing, labels: np.ndarray, palette, mm_per_px: float,
                    scale: float = 2.0, colored: bool = False,
                    highlight: int | None = None,
-                   style: ViewStyle | None = None) -> np.ndarray:
+                   style: ViewStyle | None = None,
+                   fill: np.ndarray | None = None) -> np.ndarray:
     """The paint-by-numbers sheet: regions (white or painted), lines and numbers.
 
     `scale` is preview pixels per working pixel. `highlight` tints one palette
@@ -103,7 +108,10 @@ def render_drawing(drawing: Drawing, labels: np.ndarray, palette, mm_per_px: flo
     labels = np.asarray(labels)
     h, w = labels.shape
     H, W = int(round(h * scale)), int(round(w * scale))
-    big = cv2.resize(labels, (W, H), interpolation=cv2.INTER_NEAREST)
+    if fill is not None and fill.shape == (H, W):
+        big = fill  # the regions already at preview resolution (smooth shapes)
+    else:
+        big = cv2.resize(labels, (W, H), interpolation=cv2.INTER_NEAREST)
     inc = big != EXCLUDED
     style = style or DEFAULT_STYLE
     img = checker((H, W), style.checker_size * scale, style)

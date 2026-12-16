@@ -42,7 +42,8 @@ class PalettePanel(QWidget):
                            "Recoloring changes the color everywhere. Merging joins colors into "
                            "the first selected one. A patch is one area to paint, with its own number."))
 
-    def set_state(self, labels, palette) -> None:
+    def set_state(self, labels, palette, patches=None) -> None:
+        """Show the palette; `patches` per color overrides counting them in `labels`."""
         self.palette = palette
         self.list.blockSignals(True)
         row = self.list.currentRow()
@@ -50,7 +51,9 @@ class PalettePanel(QWidget):
         if labels is not None:
             lab = np.asarray(labels)
             counts = np.bincount(lab[lab != EXCLUDED].ravel(), minlength=len(palette))
-            if self._patches[0] is not labels or len(self._patches[1]) != len(palette):
+            if patches is not None:
+                self._patches = (labels, np.asarray(patches))
+            elif self._patches[0] is not labels or len(self._patches[1]) != len(palette):
                 self._patches = (labels, patch_counts(lab, len(palette)))
             patches = self._patches[1]
             self.total.setText(f"<b>{int(patches.sum())} patches</b> to paint in "

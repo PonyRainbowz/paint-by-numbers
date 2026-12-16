@@ -9,9 +9,9 @@ import numpy as np
 from .fit import rotation_matrix
 from .model import DocumentState, Settings, hex_color
 from .curves import flatten, is_closed
-from .regions import patch_counts
+from . import pipeline
 from .toolpath import LaserPaths, laser_paths, travel_length
-from .vectorize import Drawing, build_drawing, mirror_drawing, mirror_labels
+from .vectorize import Drawing, mirror_drawing, mirror_labels
 
 CUT_COLOR = "#ff0000"       # cut through: the outline of the figure
 LINES_COLOR = "#0000ff"     # engrave: region boundaries
@@ -183,7 +183,7 @@ def export(state: DocumentState, settings: Settings, out_dir: str, name: str,
     """
     options = options or ExportOptions()
     os.makedirs(out_dir, exist_ok=True)
-    drawing = drawing or build_drawing(state.labels, settings)
+    drawing = drawing or pipeline.build(state, settings)
     labels = np.asarray(state.labels)
     written: list[str] = []
     if options.pdf_key:
@@ -204,10 +204,7 @@ def export(state: DocumentState, settings: Settings, out_dir: str, name: str,
 
 def color_stats(state: DocumentState, mm_per_px: float):
     """(patches, area in cm²) per palette color."""
-    labels = np.asarray(state.labels)
-    n = len(state.palette)
-    counts = np.bincount(labels.ravel(), minlength=256)[:n]
-    return patch_counts(labels, n), counts * mm_per_px ** 2 / 100
+    return pipeline.color_stats(state, mm_per_px)
 
 
 def write_color_key(path: str, state: DocumentState, drawing: Drawing, settings: Settings,

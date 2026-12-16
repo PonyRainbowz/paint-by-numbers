@@ -48,6 +48,9 @@ class DocumentState:
     mask:    (H, W) bool, True where the pixel belongs to the figure
     labels:  (H, W) uint8 palette index per pixel, EXCLUDED outside the mask
     palette: colors of the quantized image; color i is painted as number i + 1
+    vector:  the figure as colored shapes (core.vector.VectorMap) once vectorized, else None.
+             Made from the labels: a change to the source, mask or labels without new
+             shapes drops them (see core.pipeline).
     """
 
     source: np.ndarray | None = None
@@ -55,6 +58,7 @@ class DocumentState:
     labels: np.ndarray | None = None
     palette: tuple[RGB, ...] = ()
     description: str = ""
+    vector: object | None = None
 
     def __post_init__(self):
         for arr in (self.source, self.mask, self.labels):
@@ -62,6 +66,8 @@ class DocumentState:
                 arr.setflags(write=False)
 
     def evolve(self, **changes) -> "DocumentState":
+        if "vector" not in changes and {"source", "mask", "labels"} & changes.keys():
+            changes["vector"] = None  # the shapes no longer match the pixels
         return replace(self, **changes)
 
 

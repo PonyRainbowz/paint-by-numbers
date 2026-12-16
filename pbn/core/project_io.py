@@ -36,6 +36,9 @@ def save_project(path: str, source: np.ndarray, state: DocumentState, settings: 
             z.writestr("mask.npy", _npy(state.mask))
         if state.labels is not None:
             z.writestr("labels.npy", _npy(state.labels))
+        if state.vector is not None:
+            from .vector import to_json
+            z.writestr("vector.json", to_json(state.vector))
 
 
 def load_project(path: str) -> tuple[np.ndarray, DocumentState, Settings]:
@@ -45,11 +48,15 @@ def load_project(path: str) -> tuple[np.ndarray, DocumentState, Settings]:
         names = set(z.namelist())
         mask = np.load(io.BytesIO(z.read("mask.npy"))) if "mask.npy" in names else None
         labels = np.load(io.BytesIO(z.read("labels.npy"))) if "labels.npy" in names else None
+        vector = None
+        if "vector.json" in names:
+            from .vector import from_json
+            vector = from_json(z.read("vector.json").decode("utf-8"))
     known = Settings.__dataclass_fields__
     settings = Settings(**{k: v for k, v in meta.get("settings", {}).items() if k in known})
     if mask is None:
         mask = np.ones(source.shape[:2], dtype=bool)
     state = DocumentState(source=source, mask=mask, labels=labels,
                           palette=tuple(tuple(c) for c in meta.get("palette", [])),
-                          description=meta.get("description", "Loaded project"))
+                          description=meta.get("description", "Loaded project"), vector=vector)
     return source, state, settings
