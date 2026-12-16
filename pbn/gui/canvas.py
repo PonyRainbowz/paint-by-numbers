@@ -4,8 +4,8 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsPathItem, QGraphicsPixmapItem,
-                               QGraphicsScene, QGraphicsView)
+from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsLineItem, QGraphicsPathItem,
+                               QGraphicsPixmapItem, QGraphicsScene, QGraphicsView)
 
 from .widgets import to_qimage
 
@@ -17,6 +17,7 @@ class ImageCanvas(QGraphicsView):
     contextRequested = Signal(int, int, QPoint)  # y, x, global position
     hovered = Signal(int, int)                  # y, x (-1 when outside)
     stroked = Signal(list)                      # brush stroke: [(y, x), ...] in image pixels
+    dragged = Signal(int, int, int, int)        # click tool drag: from y, x to y, x
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -27,6 +28,23 @@ class ImageCanvas(QGraphicsView):
         self._stroke_item = QGraphicsPathItem()
         self._stroke_item.setZValue(2)
         self.scene().addItem(self._stroke_item)
+        # Drag from one pixel to another with the click tool (when drag_enabled); the line
+        # shows drag_color(y, x) of the start, a QColor or None.
+        self.drag_enabled = False
+        self.drag_color = None
+        self._drag: tuple[QPointF, tuple[int, int]] | None = None
+        self._drag_shadow = QGraphicsLineItem()  # dark edge, so the line shows on any color
+        self._drag_shadow.setZValue(4)
+        self._drag_shadow.setVisible(False)
+        self.scene().addItem(self._drag_shadow)
+        self._drag_item = QGraphicsLineItem()
+        self._drag_item.setZValue(4.1)
+        self._drag_item.setVisible(False)
+        self.scene().addItem(self._drag_item)
+        self._drag_end = QGraphicsEllipseItem()
+        self._drag_end.setZValue(4.2)
+        self._drag_end.setVisible(False)
+        self.scene().addItem(self._drag_end)
         self._cursor_item = QGraphicsEllipseItem()
         self._cursor_item.setZValue(3)
         self._cursor_item.setPen(QPen(QColor(255, 255, 255), 0))
@@ -145,17 +163,59 @@ class ImageCanvas(QGraphicsView):
             self._stroke = [(p.y(), p.x())]
             self._draw_stroke()
             return
+        if (self.tool == CLICK and self.drag_enabled and e.button() == Qt.MouseButton.LeftButton
+                and not held):
+            px = self._pixel(self._press)
+            if px is not None:
+                self._drag = (self.mapToScene(self._press), px)
         if self._pans(e.button()):
             self._pan_last = self._press
         e.accept()
 
+    def _show_drag(self, pos) -> None:
+        start, (y, x) = self._drag
+        end = self.mapToScene(pos)
+        color = self.drag_color(y, x) if self.drag_color else None
+        color = color or QColor(255, 255, 255)
+        pen = QPen(QColor(0, 0, 0, 160), 6)
+        pen.setCosmetic(True)  # the same width at every zoom
+        inner = QPen(color, 3)
+        inner.setCosmetic(True)
+        self._drag_item.setPen(inner)
+        self._drag_item.setLine(start.x(), start.y(), end.x(), end.y())
+        self._drag_item.setVisible(True)
+        self._drag_shadow.setPen(pen)
+        self._drag_shadow.setLine(start.x(), start.y(), end.x(), end.y())
+        self._drag_shadow.setVisible(True)
+        r = 6 / max(self.transform().m11(), 1e-6)  # 6 screen px
+        self._drag_end.setRect(end.x() - r, end.y() - r, 2 * r, 2 * r)
+        self._drag_end.setBrush(QBrush(color))
+        self._drag_end.setPen(pen)
+        self._drag_end.setVisible(True)
+
+    def _end_drag(self) -> None:
+        self._drag = None
+        self._drag_item.setVisible(False)
+        self._drag_shadow.setVisible(False)
+        self._drag_end.setVisible(False)
+
     def mouseReleaseEvent(self, e):
         if self._stroke is not None:
-            pts = [(int(round(y)), int(round(x))) for y, x in self._stroke]
+            # Scene coordinates (pixel corners), to 1/100 px: the vector brush uses them as
+            # they are; pixel tools round them.
+            pts = [(round(y, 2), round(x, 2)) for y, x in self._stroke]
             self._stroke = None
             self._draw_stroke()
             self.stroked.emit(pts)
             return
+        if self._drag is not None and e.button() == Qt.MouseButton.LeftButton:
+            (_, (y0, x0)), moved = self._drag, self._drag_item.isVisible()
+            self._end_drag()
+            px = self._pixel(e.position().toPoint())
+            if moved:
+                if px is not None:
+                    self.dragged.emit(y0, x0, px[0], px[1])
+                return
         if self._pan_last is not None and not e.buttons() & (
                 Qt.MouseButton.LeftButton | Qt.MouseButton.MiddleButton
                 | Qt.MouseButton.RightButton):
@@ -182,6 +242,9 @@ class ImageCanvas(QGraphicsView):
             p = self.mapToScene(pos)
             self._stroke.append((p.y(), p.x()))
             self._draw_stroke()
+        elif self._drag is not None:
+            if self._drag_item.isVisible() or (pos - self._press).manhattanLength() > 4:
+                self._show_drag(pos)
         elif self._pan_last is not None:
             if not self._panned and (pos - self._press).manhattanLength() > 4:
                 self._panned = True

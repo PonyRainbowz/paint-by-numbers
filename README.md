@@ -10,7 +10,7 @@ Turn an image into a laser-cut paint-by-numbers piece: the outline of the figure
 3. **Clean up**: remove patches too small for a number, remove small patches, open, close, or smooth. Right-click a patch to paint it as another color or to exclude it. **Paint by hand** fixes what is left:
    - **Brush**: paint the chosen color.
    - **Fix brush**: paint over a hole, speck or ragged edge, and it is filled with the colors around it.
-   - **Fill patch**: click a patch to give it the chosen color.
+   - **Fill patch**: click a patch to give it the chosen color, or drag from a patch onto another to give the second the first one's color (no need to choose the color first).
    - Ctrl+click picks the color under the mouse; clicking a color in the Palette tab chooses it too. Only the figure is painted (the outline is the mask's job), and every stroke can be undone.
 4. **Upscale** (in the Size & export tab): resample the working image by a factor, to work on a finer grid with the same base image. **Pixel blocks** turns every pixel into an n × n block. Bilinear, bicubic and Lanczos interpolate the image instead, and the mask and color borders are smoothed rather than blocky. Re-apply the colors afterwards to use the smoother image. Resampling is a history step, so it can be undone. Sizes in px (brush, cleanup) then mean less mm; the mm hints next to them update.
 5. **Vector**: **Vectorize** turns the patches into shapes, smoothed with the Smoothing of the Paths section. The shapes tile the figure exactly: neighbors share each border, so every border is one engraved line. The views draw the shapes at screen resolution, and numbers are placed in the final shapes. Then edit the shapes (sizes in mm):
@@ -18,6 +18,11 @@ Turn an image into a laser-cut paint-by-numbers piece: the outline of the figure
    - **Grow or shrink a color**, **Remove thin parts** of a color, **Fill notches** in a color. The neighbors give or take the space; the outline stays.
    - **Outline**: grow or shrink the whole figure.
    - **Smooth borders** again, all or those of one color.
+   - **Paint patches**, tools for changing the layout by hand (brush radius in mm, `[` / `]` to resize, Ctrl+click picks the color, every stroke can be undone):
+     - **Fill**: drag from a patch onto another, or click patches with the chosen color.
+     - **Brush**: paint the chosen color; the stroke is a smooth shape taken from whatever was under it. It stays inside the figure unless **Brush can grow the figure** is on.
+     - **Fix brush**: what you paint over goes to the nearest patches around it, so thin connections, specks and ragged edges disappear.
+     - **Eraser**: cut away from the figure.
    - Right-click a patch to paint it as another color, merge it into its neighbor or remove it from the figure.
 
    While the figure is vectorized the pixel tabs (Mask, Colors, Clean up) are locked; undo Vectorize to use them again. The shapes are saved in the project.

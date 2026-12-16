@@ -416,3 +416,34 @@ def test_pixel_edits_drop_the_shapes_and_projects_keep_them(tmp_path):
     save_project(str(tmp_path / "p.pbn"), v.source, v, Settings())
     _, loaded, _ = load_project(str(tmp_path / "p.pbn"))
     assert loaded.vector is not None and len(loaded.vector.faces) == len(v.vector.faces)
+
+
+def test_vector_brush_fix_and_eraser():
+    from pbn.core import vector as V
+
+    vm = V.vectorize(_blobs(), 1.5)
+    fig = vm.figure().area
+    c = int(np.bincount(vm.colors).argmax())
+    stroke = V.stroke_area([(20, 30), (40, 40), (60, 35)], 4)
+    inside = V._inter(stroke, vm.figure())
+
+    painted = V.paint_area(vm, stroke, c)
+    _tiling_ok(painted)
+    assert abs(painted.figure().area - fig) < 0.01  # stays inside the figure
+    covered = sum(V._inter(p, inside).area for p, cc in painted.faces if cc == c)
+    assert covered > 0.999 * inside.area
+
+    outside = V.stroke_area([(0, 60), (10, 60)], 5)
+    assert V.paint_area(vm, outside, c, grow_figure=True).figure().area > fig + 10
+
+    fixed = V.fix_area(vm, stroke)
+    _tiling_ok(fixed)
+    assert abs(fixed.figure().area - fig) < 0.01
+    assert len(V.edges(fixed)[0]) == 2
+
+    erased = V.erase_area(vm, stroke)
+    _tiling_ok(erased)
+    assert abs(erased.figure().area - (fig - inside.area)) < 0.5
+
+    far = V.stroke_area([(-50, -50)], 3)
+    assert V.paint_area(vm, far, c) is vm and V.fix_area(vm, far) is vm  # no change

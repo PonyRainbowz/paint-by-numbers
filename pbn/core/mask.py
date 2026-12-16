@@ -43,7 +43,7 @@ def wand(image: np.ndarray, y: int, x: int, tolerance: float, contiguous: bool =
 def brush(shape, points, radius: int) -> np.ndarray:
     """Mask of a brush stroke through `points` [(y, x), ...]."""
     canvas = np.zeros(shape[:2], dtype=np.uint8)
-    pts = [(int(x), int(y)) for y, x in points]
+    pts = [(int(round(x)), int(round(y))) for y, x in points]
     r = max(1, int(radius))
     if len(pts) == 1:
         cv2.circle(canvas, pts[0], r, 1, -1)

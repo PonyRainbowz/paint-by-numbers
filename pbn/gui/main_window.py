@@ -80,6 +80,8 @@ class MainWindow(QMainWindow):
         self.canvas.contextRequested.connect(self._canvas_menu)
         self.canvas.hovered.connect(self._hover)
         self.canvas.stroked.connect(self._stroke)
+        self.canvas.dragged.connect(self._canvas_drag)
+        self.canvas.drag_color = self._color_at
 
         # Left: mask, color reduction and cleanup.
         self.mask_panel = MaskPanel()
@@ -120,6 +122,8 @@ class MainWindow(QMainWindow):
         self.cleanup_panel.paintColorChanged.connect(self._update_brush)
         self.vector_panel.vectorizeRequested.connect(self._vectorize)
         self.vector_panel.opRequested.connect(self._vector_op)
+        self.vector_panel.toolChanged.connect(self._vector_tool_changed)
+        self.vector_panel.brushChanged.connect(self._update_brush)
         self.palette_panel.recolorRequested.connect(self._recolor_palette)
         self.palette_panel.mergeRequested.connect(self._merge_palette)
         self.palette_panel.selected.connect(self._palette_selected)
@@ -178,10 +182,8 @@ class MainWindow(QMainWindow):
         self.redo_action = act("Redo", self.redo, "Ctrl+Shift+Z", m)
         self.redo_action.setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")])
         m.addSeparator()
-        act("Smaller brush", lambda: self._brush_spin().setValue(
-            max(1, int(self._brush_spin().value() / 1.25))), "[", m)
-        act("Bigger brush", lambda: self._brush_spin().setValue(
-            int(math.ceil(self._brush_spin().value() * 1.25))), "]", m)
+        act("Smaller brush", lambda: self._scale_brush(1 / 1.25), "[", m)
+        act("Bigger brush", lambda: self._scale_brush(1.25), "]", m)
 
         m = self.menuBar().addMenu("&View")
         act("Fit to window", self.canvas.fit, "F", m)
@@ -619,6 +621,8 @@ class MainWindow(QMainWindow):
         kind = tool.split("_")[0]
         if kind != "pan":
             self.cleanup_panel.set_paint_tool("off")
+            self.vector_panel.set_tool("off")
+        self.canvas.drag_enabled = False
         self.canvas.set_tool({"pan": PAN, "brush": BRUSH, "wand": CLICK}[kind])
         self._update_brush()
         if self.quantize_panel.pick.isChecked() and kind != "pan":
@@ -628,11 +632,13 @@ class MainWindow(QMainWindow):
         """A paint tool (Clean up tab) was chosen; it replaces any mask tool."""
         if tool == "off":
             self.canvas.set_tool(PAN)
+            self.canvas.drag_enabled = False
             return
         self.mask_panel.tools.button(0).setChecked(True)  # mask tool: pan, without its signal
         if self.quantize_panel.pick.isChecked():
             self.quantize_panel.pick.setChecked(False)
         self.canvas.set_tool(CLICK if tool == "fill" else BRUSH)
+        self.canvas.drag_enabled = tool == "fill"
         if self._has_labels() and self.view.currentData() == "original":
             self.view.setCurrentIndex(1)  # paint on the reduced colors
         self._update_brush()
@@ -640,8 +646,23 @@ class MainWindow(QMainWindow):
     def _paint_active(self) -> bool:
         return self.cleanup_panel.paint_tool() != "off"
 
+    def _vector_tool(self) -> str:
+        s = self.state
+        return self.vector_panel.tool() if s is not None and s.vector is not None else "off"
+
     def _brush_spin(self):
+        if self._vector_tool() in ("brush", "fix", "erase"):
+            return self.vector_panel.brush
         return self.cleanup_panel.paint_brush if self._paint_active() else self.mask_panel.brush
+
+    def _scale_brush(self, f: float):
+        spin = self._brush_spin()
+        if spin is self.vector_panel.brush:  # mm, decimals
+            spin.setValue(spin.value() * f)
+        elif f > 1:
+            spin.setValue(int(math.ceil(spin.value() * f)))
+        else:
+            spin.setValue(max(1, int(spin.value() * f)))
 
     def _brush_changed(self, r: int):
         self._update_brush()
@@ -650,6 +671,18 @@ class MainWindow(QMainWindow):
         """Brush ring size and stroke color for the active tool."""
         from PySide6.QtGui import QColor
 
+        vtool = self._vector_tool()
+        if vtool in ("brush", "fix", "erase"):
+            mm = self.mm_per_px() or 1.0
+            self.canvas.brush_radius = self.vector_panel.brush.value() / mm
+            s, idx = self.state, self.vector_panel.fill_index()
+            if vtool == "brush" and idx is not None and idx < len(s.palette):
+                self.canvas.brush_color = QColor(*s.palette[idx], 200)
+            elif vtool == "erase":
+                self.canvas.brush_color = QColor(255, 60, 60, 140)
+            else:
+                self.canvas.brush_color = QColor(255, 255, 255, 140)
+            return
         self.canvas.brush_radius = self._brush_spin().value()
         if self._paint_active():
             tool, s = self.cleanup_panel.paint_tool(), self.state
@@ -679,6 +712,9 @@ class MainWindow(QMainWindow):
 
     def _stroke(self, points: list):
         if self.source is None or not points:
+            return
+        if self._vector_tool() in ("brush", "fix", "erase"):
+            self._vector_stroke(points)
             return
         if self._paint_active():
             area = masks.brush(self.source.shape, points, self.cleanup_panel.paint_brush.value())
@@ -833,6 +869,8 @@ class MainWindow(QMainWindow):
         except ValueError as err:
             QMessageBox.warning(self, APP, str(err))
             return
+        if vm is s.vector:
+            return  # nothing changed (e.g. a stroke outside the figure)
         self._commit(pipeline.with_vector(s, vm, description))
 
     def _vector_menu(self, y: int, x: int, pos):
@@ -862,12 +900,77 @@ class MainWindow(QMainWindow):
             lambda: self.vector_panel.select_color(c))
         menu.exec(pos)
 
+    def _vector_tool_changed(self, tool: str):
+        on = tool != "off"
+        if on:
+            self.mask_panel.tools.button(0).setChecked(True)
+            if self.quantize_panel.pick.isChecked():
+                self.quantize_panel.pick.setChecked(False)
+            if self.view.currentData() == "original":
+                self.view.setCurrentIndex(1)
+        self.canvas.set_tool({"off": PAN, "fill": CLICK}.get(tool, BRUSH))
+        self.canvas.drag_enabled = tool == "fill"
+        self._update_brush()
+
+    def _vector_stroke(self, points: list):
+        """A stroke of the vector brush, fix brush or eraser; one undo step."""
+        s, tool = self.state, self._vector_tool()
+        r = self.vector_panel.brush.value() / self.mm_per_px()
+        area = vec.stroke_area([(x, y) for y, x in points], r)
+        if tool == "brush":
+            c = self.vector_panel.fill_index()
+            if c is None:
+                return
+            grow = self.vector_panel.grow_figure.isChecked()
+            self._face_edit(f"Brush {c + 1}", lambda vm: vec.paint_area(vm, area, c, grow))
+        elif tool == "fix":
+            self._face_edit("Fix brush", lambda vm: vec.fix_area(vm, area))
+        elif tool == "erase":
+            self._face_edit("Eraser", lambda vm: vec.erase_area(vm, area))
+
+    def _color_at(self, y: int, x: int):
+        """The palette color under (y, x) as a QColor, or None outside the figure."""
+        from PySide6.QtGui import QColor
+
+        s = self.state
+        if not self._has_labels():
+            return None
+        c = int(s.labels[y, x])
+        return None if c == EXCLUDED else QColor(*s.palette[c])
+
+    def _pick_fill_color(self, c: int):
+        """Ctrl+click: the color under the mouse becomes the fill color."""
+        self.cleanup_panel.set_paint_index(c)
+        self.vector_panel.set_fill_index(c)
+        self.statusBar().showMessage(
+            f"Fill color: {c + 1} {hex_color(self.state.palette[c])}. Click patches to fill "
+            f"them, or drag from one patch onto another.", 6000)
+
+    def _canvas_drag(self, y0: int, x0: int, y1: int, x1: int):
+        """Drag from a patch onto another with a fill tool: the second takes the first's color."""
+        s = self.state
+        if not self._has_labels():
+            return
+        if s.vector is not None and self._vector_tool() == "fill":
+            vm = s.vector
+            src, dst = vm.face_at(x0 + 0.5, y0 + 0.5), vm.face_at(x1 + 0.5, y1 + 0.5)
+            if src is None or dst is None or vm.faces[src][1] == vm.faces[dst][1]:
+                return
+            c = vm.faces[src][1]
+            self._face_edit(f"Paint patch as {c + 1}", lambda v: vec.recolor_face(v, dst, c))
+        elif s.vector is None and self.cleanup_panel.paint_tool() == "fill":
+            c, d = int(s.labels[y0, x0]), int(s.labels[y1, x1])
+            if c == EXCLUDED or d == EXCLUDED or c == d:
+                return
+            self._repaint_region(y1, x1, c)
+
     def _palette_selected(self, index: int):
         # Highlights and sets the paint color. The cleanup target is chosen in the Clean up
         # tab (or with the canvas menu), so a click to look at a patch does not limit the
         # next cleanup.
         self._highlight = index
         self.cleanup_panel.set_paint_index(index)
+        self.vector_panel.set_fill_index(index)
         self._update_canvas()
 
     def _clear_highlight(self):
@@ -903,11 +1006,25 @@ class MainWindow(QMainWindow):
         if self.quantize_panel.pick.isChecked():
             self.quantize_panel.add_color(tuple(int(c) for c in self.source[y, x]))
             return
+        s = self.state
+        if s is not None and s.vector is not None and self._vector_tool() != "off":
+            c = int(s.labels[y, x])
+            if c == EXCLUDED:
+                return
+            if mod:
+                self._pick_fill_color(c)
+                return
+            if self._vector_tool() != "fill":
+                return  # brushes paint by strokes
+            i, k = s.vector.face_at(x + 0.5, y + 0.5), self.vector_panel.fill_index()
+            if i is not None and k is not None and s.vector.faces[i][1] != k:
+                self._face_edit(f"Paint patch as {k + 1}", lambda v: vec.recolor_face(v, i, k))
+            return
         if self._paint_active() and self._has_labels():
             c = int(self.state.labels[y, x])
             if mod:  # Ctrl+click: pick the color under the mouse
                 if c != EXCLUDED:
-                    self.cleanup_panel.set_paint_index(c)
+                    self._pick_fill_color(c)
                 return
             if self.cleanup_panel.paint_tool() == "fill":
                 idx = self.cleanup_panel.paint_index()

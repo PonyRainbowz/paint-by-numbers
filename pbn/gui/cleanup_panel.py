@@ -95,7 +95,8 @@ class CleanupPanel(QWidget):
         lay.addWidget(section("Paint by hand", tools_w, paint_opts,
                               hint("Brush paints the color. Fix brush fills what you paint "
                                    "over (holes, specks, ragged edges) with the colors around "
-                                   "it. Fill patch gives a whole patch the color. Ctrl+click "
+                                   "it. Fill patch gives a whole patch the color; with it, drag "
+                                   "from a patch onto another to give it that color. Ctrl+click "
                                    "picks the color under the mouse; clicking a color in the "
                                    "Palette tab chooses it too. Only the figure is painted; "
                                    "the outline is set in the Mask tab. Each stroke can be "

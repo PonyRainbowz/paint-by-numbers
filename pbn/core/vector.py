@@ -509,6 +509,65 @@ def smooth_borders(vm: VectorMap, sigma: float, color: int | None = None) -> Vec
     return rebuild(_faces_from_lines(lines, color_of), vm.shape)
 
 
+def stroke_area(points, radius: float):
+    """The area a brush of `radius` px covers along `points` [(x, y), ...]."""
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    if len(pts) == 1 or np.allclose(pts, pts[0]):
+        return Point(pts[0]).buffer(radius, quad_segs=8)
+    line = LineString(pts).simplify(min(0.3, radius / 4))
+    return line.buffer(radius, quad_segs=8)
+
+
+def paint_area(vm: VectorMap, area, color: int, grow_figure: bool = False) -> VectorMap:
+    """The area becomes `color`, taken from whatever was there.
+
+    Inside the figure only, unless `grow_figure`: then the part outside the
+    figure is added to it as well.
+    """
+    region = _areal(area) if grow_figure else _inter(area, vm.figure())
+    if region.is_empty:
+        return vm
+    faces = [(region, int(color))]
+    for p, c in vm.faces:
+        faces.append((_diff(p, region) if p.intersects(region) else p, c))
+    return rebuild(faces, vm.shape, base=vm)
+
+
+def fix_area(vm: VectorMap, area) -> VectorMap:
+    """The figure's part of the area goes to the nearest patches around it.
+
+    Painting over a thin connection, a speck or a ragged edge makes it disappear
+    into its surroundings. Where nothing is around (the whole patch was covered,
+    up to the outline) the old colors stay.
+    """
+    region = _inter(area, vm.figure())
+    if region.is_empty:
+        return vm
+    rest = [(_diff(p, region) if p.intersects(region) else p, c) for p, c in vm.faces]
+    rest = [(p, c) for p, c in rest if not p.is_empty]
+    if not rest:
+        return vm
+    reach = float(np.sqrt(region.area)) + 1.0
+    shared = _give_to_nearest(region, rest, reach)
+    leftover = shared.pop()[0]
+    if not leftover.is_empty:  # back to whatever it was
+        for p, c in vm.faces:
+            if p.intersects(leftover):
+                shared.append((_inter(p, leftover), c))
+    return rebuild(shared, vm.shape, base=vm)
+
+
+def erase_area(vm: VectorMap, area) -> VectorMap:
+    """Cut the area out of the figure."""
+    region = _inter(area, vm.figure())
+    if region.is_empty:
+        return vm
+    faces = [(_diff(p, region) if p.intersects(region) else p, c) for p, c in vm.faces]
+    if not any(not p.is_empty for p, _ in faces):
+        raise ValueError("That would remove the whole figure")
+    return rebuild(faces, vm.shape, base=vm)
+
+
 def remap_colors(vm: VectorMap, remap) -> VectorMap:
     """Faces with palette indices passed through `remap` (index array)."""
     return VectorMap(tuple((p, int(remap[c])) for p, c in vm.faces), vm.shape)
