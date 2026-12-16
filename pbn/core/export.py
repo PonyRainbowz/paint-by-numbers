@@ -146,7 +146,8 @@ def export(state: DocumentState, settings: Settings, out_dir: str, name: str,
         mm = settings.mm_per_px(state.labels.shape[1])
         for suffix, colored in (("numbers", False), ("painted", True)):
             p = os.path.join(out_dir, f"{name}_{suffix}.png")
-            Image.fromarray(render_drawing(drawing, state.labels, state.palette, mm, 2.0,
+            scale = min(2.0, 6000 / max(state.labels.shape))
+            Image.fromarray(render_drawing(drawing, state.labels, state.palette, mm, scale,
                                            colored)).save(p)
             written.append(p)
         p = os.path.join(out_dir, f"{name}_colors.png")

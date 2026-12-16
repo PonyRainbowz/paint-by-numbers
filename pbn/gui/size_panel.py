@@ -4,16 +4,18 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QCheckBox, QFormLayout, QLabel, QPushButton, QSpinBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QLabel, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from ..core.model import Settings
+from ..core.resample import METHODS, new_shape
 from .widgets import hint, mm_spin, section
 
 
 class SizePanel(QWidget):
     settingsChanged = Signal(object)  # Settings
     exportRequested = Signal()
+    resampleRequested = Signal(float, str)  # factor, method
 
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
@@ -68,9 +70,26 @@ class SizePanel(QWidget):
         self.max_px.setValue(settings.max_working_px)
         self.max_px.setSuffix(" px")
         form = QFormLayout()
-        form.addRow("Longest side", self.max_px)
+        form.addRow("Open at most", self.max_px)
         res_box = QWidget()
         res_box.setLayout(form)
+
+        self.factor = mm_spin(settings.resample_factor, 0.25, 8, 0.5, 2, " ×")
+        self.method = QComboBox()
+        for key, label, _ in METHODS:
+            self.method.addItem(label, key)
+        self.method.setCurrentIndex(max(0, self.method.findData(settings.resample_method)))
+        self.resample_info = QLabel()
+        resample_btn = QPushButton("Resample now")
+        resample_btn.clicked.connect(
+            lambda: self.resampleRequested.emit(self.factor.value(), self.method.currentData()))
+        form = QFormLayout()
+        form.addRow("Factor", self.factor)
+        form.addRow("Method", self.method)
+        form.addRow("", self.resample_info)
+        form.addRow("", resample_btn)
+        resample_box = QWidget()
+        resample_box.setLayout(form)
 
         self.export_button = QPushButton("Export…")
         self.export_button.clicked.connect(self.exportRequested)
@@ -86,8 +105,15 @@ class SizePanel(QWidget):
                               hint("Red: cut the outline. Blue: engrave the lines between "
                                    "colors. Black: engrave the numbers.")))
         lay.addWidget(section("Working resolution", res_box,
-                              hint("Images are scaled down to this when opened. Applies to the "
-                                   "next image you open.")))
+                              hint("Images are scaled down to this longest side when opened.")))
+        lay.addWidget(section("Upscale", resample_box,
+                              hint("Works on a finer grid: the image, mask and colors are "
+                                   "resampled, so lines get smoother and sizes in px get finer. "
+                                   "Pixel blocks makes every pixel an n × n block (factor 3: "
+                                   "3 × 3). The other methods interpolate the image, and the "
+                                   "mask and color borders are smoothed instead of blocky. "
+                                   "Re-applying the colors afterwards uses the smoother image. "
+                                   "Can be undone.")))
         lay.addWidget(self.export_button)
         lay.addStretch()
 
@@ -98,6 +124,8 @@ class SizePanel(QWidget):
             w.valueChanged.connect(self._emit)
         for w in (self.smooth, self.engrave_outline, self.sheet_outline):
             w.toggled.connect(self._emit)
+        self.factor.valueChanged.connect(self._emit)
+        self.method.currentIndexChanged.connect(self._emit)
         self.set_image_shape(None)
 
     # ------------------------------------------------------------ public
@@ -111,7 +139,8 @@ class SizePanel(QWidget):
         self._settings = settings
         widgets = (self.width, self.height, self.sheet_w, self.sheet_h, self.margin,
                    self.min_font, self.max_font, self.simplify, self.smooth,
-                   self.engrave_outline, self.sheet_outline, self.max_px)
+                   self.engrave_outline, self.sheet_outline, self.max_px, self.factor,
+                   self.method)
         for w in widgets:
             w.blockSignals(True)
         self.width.setValue(settings.width_mm)
@@ -125,6 +154,8 @@ class SizePanel(QWidget):
         self.engrave_outline.setChecked(settings.engrave_outline)
         self.sheet_outline.setChecked(settings.sheet_outline)
         self.max_px.setValue(settings.max_working_px)
+        self.factor.setValue(settings.resample_factor)
+        self.method.setCurrentIndex(max(0, self.method.findData(settings.resample_method)))
         for w in widgets:
             w.blockSignals(False)
         self._sync_height()
@@ -137,7 +168,8 @@ class SizePanel(QWidget):
             min_font_mm=self.min_font.value(), max_font_mm=self.max_font.value(),
             simplify_mm=self.simplify.value(), smooth=self.smooth.isChecked(),
             engrave_outline=self.engrave_outline.isChecked(),
-            sheet_outline=self.sheet_outline.isChecked(), max_working_px=self.max_px.value())
+            sheet_outline=self.sheet_outline.isChecked(), max_working_px=self.max_px.value(),
+            resample_factor=self.factor.value(), resample_method=self.method.currentData())
 
     # ------------------------------------------------------------ internals
     def _ratio(self) -> float:
@@ -176,6 +208,12 @@ class SizePanel(QWidget):
         if not fits:
             txt += "<br><span style='color:#e03040'><b>Does not fit the sheet with the margin.</b></span>"
         self.info.setText(txt)
+        if self.shape:
+            h2, w2 = new_shape(self.shape, self.factor.value())
+            self.resample_info.setText(f"{self.shape[1]} × {self.shape[0]} → {w2} × {h2} px, "
+                                       f"{w / w2:.3f} mm per px")
+        else:
+            self.resample_info.setText("")
 
     def _emit(self, *_):
         self._settings = self.settings()

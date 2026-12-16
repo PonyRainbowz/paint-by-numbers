@@ -68,3 +68,19 @@ def test_export_writes_files(tmp_path):
     assert {"t.svg", "t.dxf", "t_colors.txt", "t_numbers.png"} <= names
     svg = (tmp_path / "t.svg").read_text()
     assert 'width="640mm"' in svg and 'id="cut"' in svg
+
+
+def test_resample_blocks_and_smooth():
+    from pbn.core.resample import resample_state
+
+    labels = two_colors()
+    img = np.zeros(labels.shape + (3,), dtype=np.uint8)
+    img[labels == 1] = 255
+    st = DocumentState(source=img, mask=labels != EXCLUDED, labels=labels, palette=((0, 0, 0), (255, 255, 255)))
+    b = resample_state(st, 3, "blocks")
+    assert b.source.shape == (120, 180, 3) and b.labels.shape == (120, 180)
+    assert (b.labels[::3, ::3] == labels).all() and (b.labels[1::3, 2::3] == labels).all()
+    assert ((b.labels == EXCLUDED) == ~b.mask).all()
+    s = resample_state(st, 2.5, "bicubic")
+    assert s.labels.shape == (100, 150) and len(s.palette) == 2
+    assert ((s.labels == EXCLUDED) == ~s.mask).all()

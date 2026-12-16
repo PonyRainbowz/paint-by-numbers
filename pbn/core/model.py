@@ -25,7 +25,9 @@ class Settings:
     max_font_mm: float = 18.0
     engrave_outline: bool = False    # also engrave the outline (besides cutting it)
     sheet_outline: bool = True       # draw the sheet border (not to be cut) as a reference
-    max_working_px: int = 2000       # long side of the working image
+    max_working_px: int = 2000       # long side of the image when it is opened
+    resample_factor: float = 3.0     # for "Resample now": working pixels per current pixel
+    resample_method: str = "blocks"  # see core.resample.METHODS
 
     def mm_per_px(self, image_width_px: int) -> float:
         return self.width_mm / max(1, image_width_px)
@@ -39,18 +41,20 @@ class Settings:
 class DocumentState:
     """One undoable snapshot of the document.
 
+    source:  (H, W, 3) RGB working image (resampling changes it, so it is part of history)
     mask:    (H, W) bool, True where the pixel belongs to the figure
     labels:  (H, W) uint8 palette index per pixel, EXCLUDED outside the mask
     palette: colors of the quantized image; color i is painted as number i + 1
     """
 
+    source: np.ndarray | None = None
     mask: np.ndarray | None = None
     labels: np.ndarray | None = None
     palette: tuple[RGB, ...] = ()
     description: str = ""
 
     def __post_init__(self):
-        for arr in (self.mask, self.labels):
+        for arr in (self.source, self.mask, self.labels):
             if arr is not None:
                 arr.setflags(write=False)
 

@@ -49,7 +49,7 @@ def load_project(path: str) -> tuple[np.ndarray, DocumentState, Settings]:
     settings = Settings(**{k: v for k, v in meta.get("settings", {}).items() if k in known})
     if mask is None:
         mask = np.ones(source.shape[:2], dtype=bool)
-    state = DocumentState(mask=mask, labels=labels,
+    state = DocumentState(source=source, mask=mask, labels=labels,
                           palette=tuple(tuple(c) for c in meta.get("palette", [])),
                           description=meta.get("description", "Loaded project"))
     return source, state, settings

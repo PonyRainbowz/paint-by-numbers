@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QLabel, QLis
                                QMainWindow, QMenu, QMessageBox, QScrollArea, QTabWidget,
                                QToolBar)
 
-from ..core import cleanup, quantize, render
+from ..core import cleanup, quantize, render, resample
 from ..core import mask as masks
 from ..core.export import export, placement
 from ..core.history import History
@@ -34,7 +34,12 @@ VIEWS = [
     ("numbers", "Paint by numbers"),
     ("painted", "Painted preview"),
 ]
-PREVIEW_SCALE = 2.0  # preview pixels per working pixel for the vector views
+MAX_PREVIEW_PX = 4000  # longest side of the vector previews
+
+
+def preview_scale(shape) -> float:
+    """Preview pixels per working pixel for the vector views."""
+    return min(2.0, MAX_PREVIEW_PX / max(shape[:2]))
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff *.webp)"
 PROJECT_FILTER = "Paint by numbers project (*.pbn)"
 APP = "Paint by numbers"
@@ -51,7 +56,6 @@ class MainWindow(QMainWindow):
         self.resize(1500, 950)
         self.settings = Settings()
         self.history = History()
-        self.source: np.ndarray | None = None
         self.source_path: str | None = None
         self.project_path: str | None = None
         self._tasks: set = set()
@@ -108,6 +112,7 @@ class MainWindow(QMainWindow):
         self.palette_panel.selected.connect(self._palette_selected)
         self.size_panel.settingsChanged.connect(self._settings_changed)
         self.size_panel.exportRequested.connect(self.export)
+        self.size_panel.resampleRequested.connect(self._resample)
 
         self._build_actions()
         self.status = QLabel()
@@ -185,6 +190,12 @@ class MainWindow(QMainWindow):
     def state(self) -> DocumentState | None:
         return self.history.current
 
+    @property
+    def source(self) -> np.ndarray | None:
+        """The working image of the current state (resampling changes it)."""
+        s = self.state
+        return s.source if s is not None else None
+
     def mm_per_px(self) -> float | None:
         return self.settings.mm_per_px(self.source.shape[1]) if self.source is not None else None
 
@@ -233,9 +244,10 @@ class MainWindow(QMainWindow):
         if mode in ("numbers", "painted"):
             d = self.drawing()
             if d is not None:
-                img = render.render_drawing(d, labels, s.palette, self.mm_per_px(), PREVIEW_SCALE,
+                scale = preview_scale(labels.shape)
+                img = render.render_drawing(d, labels, s.palette, self.mm_per_px(), scale,
                                             colored=mode == "painted", highlight=self._highlight)
-                self.canvas.set_image(img, PREVIEW_SCALE)
+                self.canvas.set_image(img, scale)
                 return
             self._request_drawing()
         img = render.render_labels(labels, s.palette)
@@ -354,10 +366,10 @@ class MainWindow(QMainWindow):
 
         def done(result):
             img, m = result
-            self.source, self.source_path, self.project_path = img, path, None
-            self.history.reset(DocumentState(mask=np.ones(img.shape[:2], dtype=bool),
+            self.source_path, self.project_path = path, None
+            self.history.reset(DocumentState(source=img, mask=np.ones(img.shape[:2], dtype=bool),
                                              description="Open image"))
-            self.history.push(DocumentState(mask=m, description="Remove background"))
+            self.history.push(DocumentState(source=img, mask=m, description="Remove background"))
             self._drawing = None
             self.view.setCurrentIndex(0)
             self._refresh()
@@ -375,11 +387,11 @@ class MainWindow(QMainWindow):
 
     def load_project_file(self, path: str):
         try:
-            source, state, settings = load_project(path)
+            _, state, settings = load_project(path)
         except Exception as e:
             QMessageBox.warning(self, APP, f"Could not open project:\n{e}")
             return
-        self.source, self.settings, self.project_path, self.source_path = source, settings, path, None
+        self.settings, self.project_path, self.source_path = settings, path, None
         self.history.reset(state)
         self._drawing = None
         self.size_panel.set_settings(settings)
@@ -422,6 +434,16 @@ class MainWindow(QMainWindow):
 
         self._run("Exporting", export, done, self.state, self.settings, out_dir, name, options,
                   self.drawing())
+
+    def _resample(self, factor: float, method: str):
+        s = self.state
+        if s is None or s.source is None:
+            return
+        h, w = resample.new_shape(s.source.shape, factor)
+        if h * w > 60e6:
+            QMessageBox.warning(self, APP, f"{w} × {h} px is too big.")
+            return
+        self._run("Resampling", resample.resample_state, self._commit, s, factor, method)
 
     def _settings_changed(self, settings: Settings):
         self.settings = settings
