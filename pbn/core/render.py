@@ -4,6 +4,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from dataclasses import asdict, dataclass, fields
+
 from .model import EXCLUDED, palette_array
 from .vectorize import Drawing
 
@@ -13,34 +15,75 @@ NUMBER_COLOR = (20, 20, 20)
 MISFIT_COLOR = (255, 0, 64)
 
 
-def checker(shape, size: int = 8) -> np.ndarray:
-    yy, xx = np.indices(shape[:2])
-    c = ((yy // size + xx // size) % 2).astype(np.uint8)
-    img = np.where(c[..., None] == 1, 70, 50).astype(np.uint8)
-    return np.repeat(img, 3, axis=2)
+@dataclass
+class ViewStyle:
+    """How the canvas shows the excluded area (transparency) and the mask.
+
+    `checker_size` is in working pixels, so the pattern keeps its size relative
+    to the image in every view.
+    """
+    background: str = "checker"            # "checker" or "solid"
+    bg_color1: tuple = (50, 50, 50)
+    bg_color2: tuple = (70, 70, 70)
+    checker_size: int = 8
+    mask_color: tuple = (40, 60, 120)
+    mask_opacity: float = 0.75             # 0: image unchanged, 1: solid mask color
+    show_edge: bool = True
+    edge_color: tuple = (255, 220, 0)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ViewStyle":
+        names = {f.name for f in fields(cls)}
+        kw = {k: (tuple(v) if isinstance(v, list) else v) for k, v in d.items() if k in names}
+        return cls(**kw)
 
 
-def render_labels(labels: np.ndarray, palette) -> np.ndarray:
-    """Reduced colors; excluded pixels as a dark checkerboard."""
+DEFAULT_STYLE = ViewStyle()
+
+
+def checker(shape, size: int = 8, style: ViewStyle | None = None) -> np.ndarray:
+    """The transparency background: a checkerboard or a solid color."""
+    style = style or DEFAULT_STYLE
+    h, w = shape[:2]
+    c1 = np.array(style.bg_color1, dtype=np.uint8)
+    if style.background == "solid":
+        return np.broadcast_to(c1, (h, w, 3)).copy()
+    c2 = np.array(style.bg_color2, dtype=np.uint8)
+    size = max(1, int(round(size)))
+    yy, xx = np.indices((h, w))
+    c = ((yy // size + xx // size) % 2).astype(bool)
+    return np.where(c[..., None], c2, c1).astype(np.uint8)
+
+
+def render_labels(labels: np.ndarray, palette, style: ViewStyle | None = None) -> np.ndarray:
+    """Reduced colors; excluded pixels as the transparency background."""
+    style = style or DEFAULT_STYLE
     labels = np.asarray(labels)
-    out = checker(labels.shape)
+    out = checker(labels.shape, style.checker_size, style)
     inc = labels != EXCLUDED
     if palette:
         out[inc] = palette_array(palette)[labels[inc]]
     return out
 
 
-def render_mask(image: np.ndarray, mask: np.ndarray | None) -> np.ndarray:
-    """Original image with the excluded area dimmed and tinted."""
+def render_mask(image: np.ndarray, mask: np.ndarray | None,
+                style: ViewStyle | None = None) -> np.ndarray:
+    """Original image with the excluded area tinted in the mask color."""
+    style = style or DEFAULT_STYLE
     if mask is None:
         return image
     out = image.astype(np.float32)
     ex = ~np.asarray(mask)
-    out[ex] = out[ex] * 0.25 + np.array([40, 60, 120], dtype=np.float32) * 0.75
-    m = np.asarray(mask).astype(np.uint8)
-    edge = cv2.dilate(m, np.ones((3, 3), np.uint8)).astype(bool) & ~np.asarray(mask)
-    out[edge] = (255, 220, 0)
-    return out.astype(np.uint8)
+    a = float(np.clip(style.mask_opacity, 0.0, 1.0))
+    out[ex] = out[ex] * (1 - a) + np.array(style.mask_color, dtype=np.float32) * a
+    if style.show_edge:
+        m = np.asarray(mask).astype(np.uint8)
+        edge = cv2.dilate(m, np.ones((3, 3), np.uint8)).astype(bool) & ex
+        out[edge] = style.edge_color
+    return np.round(out).astype(np.uint8)
 
 
 def _poly(img, pts_px, color, thickness, closed=False):
@@ -50,7 +93,8 @@ def _poly(img, pts_px, color, thickness, closed=False):
 
 def render_drawing(drawing: Drawing, labels: np.ndarray, palette, mm_per_px: float,
                    scale: float = 2.0, colored: bool = False,
-                   highlight: int | None = None) -> np.ndarray:
+                   highlight: int | None = None,
+                   style: ViewStyle | None = None) -> np.ndarray:
     """The paint-by-numbers sheet: regions (white or painted), lines and numbers.
 
     `scale` is preview pixels per working pixel. `highlight` tints one palette
@@ -61,7 +105,8 @@ def render_drawing(drawing: Drawing, labels: np.ndarray, palette, mm_per_px: flo
     H, W = int(round(h * scale)), int(round(w * scale))
     big = cv2.resize(labels, (W, H), interpolation=cv2.INTER_NEAREST)
     inc = big != EXCLUDED
-    img = checker((H, W), 12)
+    style = style or DEFAULT_STYLE
+    img = checker((H, W), style.checker_size * scale, style)
     if colored and palette:
         img[inc] = palette_array(palette)[big[inc]]
     else:

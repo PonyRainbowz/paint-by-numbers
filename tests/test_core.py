@@ -84,3 +84,24 @@ def test_resample_blocks_and_smooth():
     s = resample_state(st, 2.5, "bicubic")
     assert s.labels.shape == (100, 150) and len(s.palette) == 2
     assert ((s.labels == EXCLUDED) == ~s.mask).all()
+
+
+def test_view_style_background_and_mask():
+    from pbn.core.render import ViewStyle, checker, render_mask
+
+    solid = checker((4, 4), style=ViewStyle(background="solid", bg_color1=(255, 0, 255)))
+    assert (solid == (255, 0, 255)).all()
+    board = checker((4, 4), 2, ViewStyle(bg_color1=(0, 0, 0), bg_color2=(9, 9, 9)))
+    assert tuple(board[0, 0]) == (0, 0, 0) and tuple(board[0, 2]) == (9, 9, 9)
+
+    image = np.full((5, 5, 3), 200, np.uint8)
+    mask = np.zeros((5, 5), bool)
+    mask[2, 2] = True
+    out = render_mask(image, mask, ViewStyle(mask_color=(0, 255, 0), mask_opacity=1.0,
+                                             show_edge=False))
+    assert tuple(out[0, 0]) == (0, 255, 0) and tuple(out[2, 2]) == (200, 200, 200)
+    clear = render_mask(image, mask, ViewStyle(mask_opacity=0.0, show_edge=False))
+    assert (clear == image).all()
+
+    s = ViewStyle(mask_color=(1, 2, 3))
+    assert ViewStyle.from_dict(s.to_dict()) == s

@@ -1,6 +1,7 @@
 """Main application window: wires panels, canvas, history and worker tasks."""
 from __future__ import annotations
 
+import json
 import math
 import os
 
@@ -22,7 +23,7 @@ from ..core.vectorize import build_drawing, remove_unnumberable
 from . import workers
 from .canvas import BRUSH, CLICK, PAN, ImageCanvas
 from .cleanup_panel import CleanupPanel
-from .dialogs import ExportDialog
+from .dialogs import DisplaySettingsDialog, ExportDialog
 from .mask_panel import MaskPanel
 from .palette_panel import PalettePanel
 from .quantize_panel import QuantizePanel
@@ -55,6 +56,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP)
         self.resize(1500, 950)
         self.settings = Settings()
+        self.view_style = self._load_view_style()
         self.history = History()
         self.source_path: str | None = None
         self.project_path: str | None = None
@@ -169,6 +171,8 @@ class MainWindow(QMainWindow):
         m = self.menuBar().addMenu("&View")
         act("Fit to window", self.canvas.fit, "F", m)
         act("Clear highlight", self._clear_highlight, "Esc", m)
+        act("Display settings…", self.display_settings, None, m)
+        m.addSeparator()
         tb = QToolBar("View")
         tb.setMovable(False)
         self.addToolBar(tb)
@@ -238,7 +242,7 @@ class MainWindow(QMainWindow):
             self.canvas.set_image(None)
             return
         if mode == "original" or not self._has_labels():
-            self.canvas.set_image(render.render_mask(self.source, s.mask))
+            self.canvas.set_image(render.render_mask(self.source, s.mask, self.view_style))
             return
         labels = np.asarray(s.labels)
         if mode in ("numbers", "painted"):
@@ -246,15 +250,35 @@ class MainWindow(QMainWindow):
             if d is not None:
                 scale = preview_scale(labels.shape)
                 img = render.render_drawing(d, labels, s.palette, self.mm_per_px(), scale,
-                                            colored=mode == "painted", highlight=self._highlight)
+                                            colored=mode == "painted", highlight=self._highlight,
+                                            style=self.view_style)
                 self.canvas.set_image(img, scale)
                 return
             self._request_drawing()
-        img = render.render_labels(labels, s.palette)
+        img = render.render_labels(labels, s.palette, self.view_style)
         if self._highlight is not None:
             sel = labels == self._highlight
             img[sel] = (img[sel] * 0.4 + np.array([255, 200, 0]) * 0.6).astype(np.uint8)
         self.canvas.set_image(img)
+
+    # ------------------------------------------------------------ display settings
+    @staticmethod
+    def _load_view_style() -> render.ViewStyle:
+        try:
+            return render.ViewStyle.from_dict(json.loads(QSettings().value("view_style", "{}")))
+        except (TypeError, ValueError):
+            return render.ViewStyle()
+
+    def _apply_view_style(self, style: render.ViewStyle) -> None:
+        self.view_style = style
+        self._update_canvas()
+
+    def display_settings(self):
+        dlg = DisplaySettingsDialog(self.view_style, self)
+        dlg.styleChanged.connect(self._apply_view_style)
+        if dlg.exec():
+            self._apply_view_style(dlg.view_style())
+            QSettings().setValue("view_style", json.dumps(self.view_style.to_dict()))
 
     # ------------------------------------------------------------ vector drawing
     def drawing(self):
