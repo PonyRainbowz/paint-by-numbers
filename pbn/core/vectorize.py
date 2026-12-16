@@ -291,19 +291,24 @@ def remove_unnumberable(labels: np.ndarray, mm_per_px: float, min_mm: float,
     from .cleanup import UNKNOWN, fill_unknown
 
     out = labels
-    for _ in range(6):
+    # Filling can leave new slivers, so repeat until none are left (or nothing changes).
+    for _ in range(30):
         region_map, info = _inscribed(out)
         small = [rid for rid, c, _, _, r in info
                  if (target is None or c == target)
                  and _number_height(str(c + 1), r * mm_per_px, fill) < min_mm]
         if not small:
             break
+        if len(small) == len(info):
+            # Every patch is too small: keep the roomiest one so there is something to
+            # fill from (its number stays red; the figure is too small for this height).
+            small.remove(max(info, key=lambda t: t[4])[0])
+            if not small:
+                break
         work = out.astype(np.int16)
         bad = np.zeros(int(region_map.max()) + 1, dtype=bool)
         bad[small] = True
         hit = bad[region_map]
-        if hit.all():
-            break
         work[hit] = UNKNOWN
         filled = fill_unknown(work)
         # Excluded pixels never spread into the figure.
@@ -314,6 +319,8 @@ def remove_unnumberable(labels: np.ndarray, mm_per_px: float, min_mm: float,
             work2[leak | ~inside] = UNKNOWN
             filled = fill_unknown(work2)
             filled[~inside] = EXCLUDED
+        if np.array_equal(filled, out):
+            break
         out = filled
     return out
 

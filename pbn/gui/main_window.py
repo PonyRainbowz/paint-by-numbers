@@ -643,8 +643,9 @@ class MainWindow(QMainWindow):
                              cleanup.merge_colors, labels, s.palette, keep, merge)
 
     def _palette_selected(self, index: int):
+        # Only highlights: the cleanup target is chosen in the Clean up tab (or with the
+        # canvas menu), so a click to look at a patch does not limit the next cleanup.
         self._highlight = index
-        self.cleanup_panel.select_target(index)
         self._update_canvas()
 
     def _clear_highlight(self):

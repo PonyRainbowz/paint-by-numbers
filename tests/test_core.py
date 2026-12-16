@@ -183,3 +183,26 @@ def test_export_rotates_and_centers_the_figure(tmp_path):
 
     mirrored = placement(mirror_drawing(d), settings)
     assert mirrored.angle == -90 and mirrored.fits
+
+
+def test_remove_unnumberable_leaves_no_red_numbers():
+    from scipy import ndimage
+
+    from pbn.core import quantize
+    from pbn.core.vectorize import place_numbers
+
+    rng = np.random.default_rng(1)
+    img = ndimage.gaussian_filter(rng.random((150, 200, 3)) * 255, (3, 3, 0))
+    img = ((img - img.min()) * (255.0 / np.ptp(img))).astype(np.uint8)
+    yy, xx = np.mgrid[:150, :200]
+    m = ((yy - 75) / 65) ** 2 + ((xx - 100) / 90) ** 2 < 1
+    labels, pal = quantize.quantize_masked(img, m, method="kmeans", k=8)
+    mm = 0.8
+    assert any(not n.fits for n in place_numbers(labels, mm, 5, 18))
+    out = remove_unnumberable(labels, mm, 5)
+    assert not any(not n.fits for n in place_numbers(out, mm, 5, 18))
+    assert ((out == EXCLUDED) == ~m).all()
+
+    # Every patch too small: no crash, one patch is kept to fill from.
+    tiny = remove_unnumberable(labels, 0.05, 5)
+    assert ((tiny == EXCLUDED) == ~m).all()
