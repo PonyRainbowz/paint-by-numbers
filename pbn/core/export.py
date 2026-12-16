@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .fit import rotation_matrix
 from .model import DocumentState, Settings, hex_color
 from .vectorize import Drawing, build_drawing, mirror_drawing, mirror_labels
 
@@ -26,29 +27,52 @@ class ExportOptions:
 
 @dataclass
 class Placement:
-    """Where the figure sits on the sheet (mm)."""
+    """Where the figure sits on the sheet (mm): rotated, then centered."""
 
-    x: float
+    angle: float            # clockwise degrees
+    matrix: np.ndarray      # rotation
+    offset: np.ndarray      # added after rotating
+    x: float                # top-left of the rotated figure's bounding box on the sheet
     y: float
+    width: float            # size of the rotated figure's bounding box
+    height: float
     fits: bool
+
+    def apply(self, points) -> np.ndarray:
+        """Drawing coordinates (mm) to sheet coordinates (mm)."""
+        return np.asarray(points, dtype=np.float64) @ self.matrix.T + self.offset
 
 
 def placement(drawing: Drawing, settings: Settings) -> Placement:
-    """Center the figure on the sheet."""
-    x = (settings.sheet_w_mm - drawing.width_mm) / 2
-    y = (settings.sheet_h_mm - drawing.height_mm) / 2
+    """Rotate the figure by the set angle and center it on the sheet.
+
+    A mirrored drawing turns the other way, so it lands in the same footprint.
+    """
+    angle = -settings.rotation_deg if drawing.mirrored else settings.rotation_deg
+    R = rotation_matrix(angle)
+    if drawing.outline:
+        pts = np.concatenate([np.asarray(p, dtype=np.float64) for p in drawing.outline])
+    else:
+        x0, y0, x1, y1 = drawing.bounds
+        pts = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float64)
+    q = pts @ R.T
+    lo, hi = q.min(axis=0), q.max(axis=0)
+    w, h = hi - lo
+    x = (settings.sheet_w_mm - w) / 2
+    y = (settings.sheet_h_mm - h) / 2
     m = settings.margin_mm
-    fits = (drawing.width_mm + 2 * m <= settings.sheet_w_mm + 1e-6
-            and drawing.height_mm + 2 * m <= settings.sheet_h_mm + 1e-6)
-    return Placement(x, y, fits)
+    fits = (w + 2 * m <= settings.sheet_w_mm + 1e-6
+            and h + 2 * m <= settings.sheet_h_mm + 1e-6)
+    return Placement(angle, R, np.array([x, y]) - lo, float(x), float(y), float(w), float(h),
+                     bool(fits))
 
 
 def _fmt(v: float) -> str:
     return f"{v:.3f}".rstrip("0").rstrip(".")
 
 
-def _path_d(points: np.ndarray, off) -> str:
-    p = np.asarray(points) + off
+def _path_d(points: np.ndarray, pl: Placement) -> str:
+    p = pl.apply(points)
     closed = len(p) > 2 and np.allclose(p[0], p[-1])
     if closed:
         p = p[:-1]
@@ -58,7 +82,6 @@ def _path_d(points: np.ndarray, off) -> str:
 
 def write_svg(path: str, drawing: Drawing, settings: Settings) -> None:
     pl = placement(drawing, settings)
-    off = np.array([pl.x, pl.y])
     w, h = settings.sheet_w_mm, settings.sheet_h_mm
     sw = 'stroke-width="0.1" fill="none" stroke-linecap="round" stroke-linejoin="round"'
     out = [
@@ -73,13 +96,13 @@ def write_svg(path: str, drawing: Drawing, settings: Settings) -> None:
                    f'<rect x="0" y="0" width="{_fmt(w)}" height="{_fmt(h)}"/></g>')
     out.append(f'<g id="engrave_lines" stroke="{LINES_COLOR}" {sw}>')
     lines = list(drawing.lines) + (list(drawing.outline) if settings.engrave_outline else [])
-    out += [f'<path d="{_path_d(p, off)}"/>' for p in lines]
+    out += [f'<path d="{_path_d(p, pl)}"/>' for p in lines]
     out.append("</g>")
     out.append(f'<g id="engrave_numbers" stroke="{NUMBERS_COLOR}" {sw}>')
-    out += [f'<path d="{_path_d(s, off)}"/>' for n in drawing.numbers for s in n.strokes]
+    out += [f'<path d="{_path_d(s, pl)}"/>' for n in drawing.numbers for s in n.strokes]
     out.append("</g>")
     out.append(f'<g id="cut" stroke="{CUT_COLOR}" {sw}>')
-    out += [f'<path d="{_path_d(p, off)}"/>' for p in drawing.outline]
+    out += [f'<path d="{_path_d(p, pl)}"/>' for p in drawing.outline]
     out.append("</g>")
     out.append("</svg>")
     with open(path, "w", encoding="utf-8") as f:
@@ -101,7 +124,7 @@ def write_dxf(path: str, drawing: Drawing, settings: Settings) -> None:
     H = settings.sheet_h_mm
 
     def add(points, layer):
-        p = np.asarray(points) + (pl.x, pl.y)
+        p = pl.apply(points)
         closed = len(p) > 2 and np.allclose(p[0], p[-1])
         if closed:
             p = p[:-1]
@@ -167,7 +190,7 @@ def _export_set(state: DocumentState, settings: Settings, out_dir: str, name: st
         write_dxf(p, drawing, settings)
         written.append(p)
     if options.previews:
-        mm = settings.mm_per_px(state.labels.shape[1])
+        mm = drawing.mm_per_px
         for suffix, colored in (("numbers", False), ("painted", True)):
             p = os.path.join(out_dir, f"{name}_{suffix}.png")
             scale = min(2.0, 6000 / max(state.labels.shape))
@@ -179,12 +202,15 @@ def _export_set(state: DocumentState, settings: Settings, out_dir: str, name: st
         written.append(p)
 
     counts = np.bincount(np.asarray(state.labels).ravel(), minlength=256)
-    mm2 = settings.mm_per_px(state.labels.shape[1]) ** 2
+    mm2 = drawing.mm_per_px ** 2
+    fw, fh = drawing.figure_size
     summary = [
         "Paint by numbers" + (f"  ({note})" if note else ""),
         f"Sheet: {_fmt(settings.sheet_w_mm)} x {_fmt(settings.sheet_h_mm)} mm",
-        f"Figure: {_fmt(drawing.width_mm)} x {_fmt(drawing.height_mm)} mm at "
-        f"({_fmt(pl.x)}, {_fmt(pl.y)}) mm"
+        f"Figure: {_fmt(fw)} x {_fmt(fh)} mm"
+        + (f", rotated {_fmt(pl.angle)} deg clockwise: {_fmt(pl.width)} x {_fmt(pl.height)} mm"
+           if pl.angle else "")
+        + f" at ({_fmt(pl.x)}, {_fmt(pl.y)}) mm on the sheet"
         + ("" if pl.fits else "  WARNING: does not fit the sheet with the margin"),
         f"{len(drawing.outline)} cut path(s), {len(drawing.lines)} engraved line(s), "
         f"{len(drawing.numbers)} number(s)"

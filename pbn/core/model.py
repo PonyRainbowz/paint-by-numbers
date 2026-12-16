@@ -15,7 +15,9 @@ EXCLUDED = 255
 class Settings:
     """Physical output settings. Not part of undo history."""
 
-    width_mm: float = 600.0          # width of the figure (image width)
+    width_mm: float = 600.0          # width of the figure (its bounding box, not the image)
+    rotation_deg: float = 0.0        # rotation of the figure on the sheet, clockwise
+    fit_rotate: bool = True          # "Fit to sheet" may rotate the figure to make it bigger
     sheet_w_mm: float = 640.0
     sheet_h_mm: float = 1220.0
     margin_mm: float = 10.0          # keep this far from the sheet edge
@@ -29,12 +31,9 @@ class Settings:
     resample_factor: float = 3.0     # for "Resample now": working pixels per current pixel
     resample_method: str = "blocks"  # see core.resample.METHODS
 
-    def mm_per_px(self, image_width_px: int) -> float:
-        return self.width_mm / max(1, image_width_px)
-
-    def height_mm(self, image_shape: tuple[int, int]) -> float:
-        h, w = image_shape[:2]
-        return h * self.mm_per_px(w)
+    def mm_per_px(self, figure_width_px: int) -> float:
+        """Scale for a figure whose bounding box is `figure_width_px` wide."""
+        return self.width_mm / max(1, figure_width_px)
 
 
 @dataclass(frozen=True)

@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 
 from pbn.core import cleanup, mask, quantize
@@ -64,7 +66,7 @@ def test_export_writes_files(tmp_path):
     labels = two_colors()
     st = DocumentState(mask=labels != EXCLUDED, labels=labels, palette=((255, 0, 0), (0, 0, 255)))
     files = export(st, Settings(width_mm=60), str(tmp_path), "t", ExportOptions())
-    names = {p.split("/")[-1] for p in files}
+    names = {os.path.basename(p) for p in files}
     assert {"t.svg", "t.dxf", "t_colors.txt", "t_numbers.png"} <= names
     svg = (tmp_path / "t.svg").read_text()
     assert 'width="640mm"' in svg and 'id="cut"' in svg
@@ -125,7 +127,59 @@ def test_mirrored_export_keeps_numbers_readable(tmp_path):
     st = DocumentState(mask=labels != EXCLUDED, labels=labels, palette=((255, 0, 0), (0, 0, 255)))
     files = export(st, settings, str(tmp_path), "t",
                    ExportOptions(mirror="horizontal", also_unmirrored=True))
-    names = {p.split("/")[-1] for p in files}
+    names = {os.path.basename(p) for p in files}
     assert {"t.svg", "t_mirrored.svg", "t_mirrored.dxf", "t_mirrored_numbers.png"} <= names
     only = export(st, settings, str(tmp_path / "only"), "t", ExportOptions(mirror="vertical"))
-    assert not any(p.endswith("/t.svg") for p in only)
+    assert "t.svg" not in {os.path.basename(p) for p in only}
+
+
+def test_size_is_the_figure_not_the_image():
+    labels = two_colors()  # figure spans x 5..55 of a 60 px wide image
+    d = build_drawing(labels, Settings(width_mm=100))
+    assert np.isclose(d.mm_per_px, 2.0)
+    assert np.allclose(d.figure_size, (100, 60))
+    assert np.allclose(d.bounds, (10, 10, 110, 70))
+
+
+def test_best_fit_rotates_only_when_it_helps():
+    from pbn.core.fit import best_fit, figure_hull, rotated_size
+
+    # A diagonal bar: turning it upright lets it be much bigger on a tall sheet.
+    m = np.zeros((100, 100), bool)
+    for i in range(90):
+        m[5 + i, max(0, 2 + i):min(100, 10 + i)] = True
+    hull = figure_hull(m)
+    angle, mm = best_fit(hull, 100, 400)
+    _, mm0 = best_fit(hull, 100, 400, rotate=False)
+    assert mm > 1.5 * mm0 and angle != 0
+    w, h = rotated_size(hull, angle)
+    assert w * mm <= 100 + 1e-6 and h * mm <= 400 + 1e-6
+
+    # A square gains nothing from turning, so it stays put.
+    sq = np.zeros((50, 50), bool)
+    sq[10:40, 10:40] = True
+    assert best_fit(figure_hull(sq), 100, 100)[0] == 0
+
+
+def test_export_rotates_and_centers_the_figure(tmp_path):
+    from pbn.core.export import placement
+
+    labels = two_colors()  # 50 x 30 px figure
+    settings = Settings(width_mm=500, sheet_w_mm=340, sheet_h_mm=540, margin_mm=10)
+    d = build_drawing(labels, settings)
+    assert not placement(d, settings).fits      # 500 mm wide does not fit 320 mm
+    settings.rotation_deg = 90
+    pl = placement(d, settings)
+    assert pl.fits and np.isclose(pl.width, 300, atol=1) and np.isclose(pl.height, 500, atol=1)
+    pts = np.concatenate([pl.apply(p) for p in d.outline])
+    assert np.allclose(pts.min(axis=0), (20, 20), atol=1)
+    assert np.allclose(pts.max(axis=0), (320, 520), atol=1)
+
+    st = DocumentState(mask=labels != EXCLUDED, labels=labels, palette=((255, 0, 0), (0, 0, 255)))
+    export(st, settings, str(tmp_path), "t", ExportOptions(previews=False))
+    assert "rotated 90 deg" in (tmp_path / "t_colors.txt").read_text()
+    # The mirrored copy turns the other way and lands in the same footprint.
+    from pbn.core.vectorize import mirror_drawing
+
+    mirrored = placement(mirror_drawing(d), settings)
+    assert mirrored.angle == -90 and mirrored.fits

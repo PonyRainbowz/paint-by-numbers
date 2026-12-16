@@ -18,6 +18,7 @@ from scipy import ndimage
 from shapely.geometry import LineString, MultiLineString
 from shapely.ops import linemerge
 
+from .fit import figure_box
 from .model import EXCLUDED, Settings
 from .regions import label_regions
 
@@ -76,11 +77,19 @@ class Number:
 class Drawing:
     """Vector drawing of the figure in mm, origin at the image's top-left corner."""
 
-    width_mm: float
+    width_mm: float             # the whole image
     height_mm: float
     outline: list[np.ndarray]   # (N, 2); closed paths repeat their first point at the end
     lines: list[np.ndarray]
     numbers: list[Number]
+    bounds: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)  # figure x0, y0, x1, y1
+    mm_per_px: float = 1.0
+    mirrored: bool = False      # mirrored an odd number of times (rotations turn the other way)
+
+    @property
+    def figure_size(self) -> tuple[float, float]:
+        x0, y0, x1, y1 = self.bounds
+        return x1 - x0, y1 - y0
 
     @property
     def misfits(self) -> int:
@@ -108,8 +117,14 @@ def mirror_drawing(drawing: Drawing, horizontal: bool = True,
         x, y = ox + sx * n.x, oy + sy * n.y
         numbers.append(Number(x, y, n.height, n.text, n.color, n.fits,
                               text_strokes(n.text, x, y, n.height)))
+    x0, y0, x1, y1 = drawing.bounds
+    if horizontal:
+        x0, x1 = ox - x1, ox - x0
+    if vertical:
+        y0, y1 = oy - y1, oy - y0
     return Drawing(drawing.width_mm, drawing.height_mm, [flip(p) for p in drawing.outline],
-                   [flip(p) for p in drawing.lines], numbers)
+                   [flip(p) for p in drawing.lines], numbers, (x0, y0, x1, y1),
+                   drawing.mm_per_px, drawing.mirrored != (horizontal != vertical))
 
 
 def mirror_labels(labels: np.ndarray, horizontal: bool = True,
@@ -307,7 +322,8 @@ def remove_unnumberable(labels: np.ndarray, mm_per_px: float, min_mm: float,
 
 def build_drawing(labels: np.ndarray, settings: Settings) -> Drawing:
     labels = np.asarray(labels)
-    mm = settings.mm_per_px(labels.shape[1])
+    x0, y0, x1, y1 = figure_box(labels != EXCLUDED)
+    mm = settings.mm_per_px(x1 - x0)
     tol_px = max(0.8 if settings.smooth else 0.0, settings.simplify_mm / mm)
     outline, lines = [], []
     for pts, is_outline in boundary_chains(labels):
@@ -321,4 +337,5 @@ def build_drawing(labels: np.ndarray, settings: Settings) -> Drawing:
 
     numbers = place_numbers(labels, mm, settings.min_font_mm, settings.max_font_mm)
     h, w = labels.shape
-    return Drawing(w * mm, h * mm, outline, lines, numbers)
+    return Drawing(w * mm, h * mm, outline, lines, numbers,
+                   (x0 * mm, y0 * mm, x1 * mm, y1 * mm), mm)

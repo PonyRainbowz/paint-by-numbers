@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QLabel, QLis
 from ..core import cleanup, quantize, render, resample
 from ..core import mask as masks
 from ..core.export import export, placement
+from ..core.fit import figure_box, figure_hull
 from ..core.history import History
 from ..core.model import EXCLUDED, DocumentState, Settings, hex_color
 from ..core.project_io import load_project, save_project
@@ -65,6 +66,7 @@ class MainWindow(QMainWindow):
         self._highlight: int | None = None
         # Vector drawing of the current state, built in the background.
         self._drawing = None          # (key, labels, Drawing)
+        self._figure = None           # (figure mask array, box, hull), cached per array
         self._drawing_task = None
         self._drawing_timer = QTimer(self)
         self._drawing_timer.setSingleShot(True)
@@ -200,8 +202,29 @@ class MainWindow(QMainWindow):
         s = self.state
         return s.source if s is not None else None
 
+    def figure(self):
+        """(box, hull) of the figure in px: the colored pixels, else the mask, else the image."""
+        s = self.state
+        if s is None or self.source is None:
+            return None
+        use_labels = self._has_labels()
+        arr = s.labels if use_labels else (s.mask if s.mask is not None else self.source)
+        if self._figure is None or self._figure[0] is not arr:
+            if use_labels:
+                m = np.asarray(arr) != EXCLUDED
+            elif s.mask is not None:
+                m = np.asarray(arr)
+            else:
+                m = np.ones(self.source.shape[:2], bool)
+            self._figure = (arr, figure_box(m), figure_hull(m))
+        return self._figure[1], self._figure[2]
+
     def mm_per_px(self) -> float | None:
-        return self.settings.mm_per_px(self.source.shape[1]) if self.source is not None else None
+        f = self.figure()
+        if f is None:
+            return None
+        x0, _, x1, _ = f[0]
+        return self.settings.mm_per_px(x1 - x0)
 
     def _commit(self, state: DocumentState) -> None:
         self.history.push(state)
@@ -226,7 +249,12 @@ class MainWindow(QMainWindow):
         self.redo_action.setEnabled(self.history.can_redo())
         self.export_action.setEnabled(has_labels)
         self.size_panel.export_button.setEnabled(has_labels)
-        self.size_panel.set_image_shape(self.source.shape if self.source is not None else None)
+        f = self.figure()
+        if f is None:
+            self.size_panel.set_figure(None, None)
+        else:
+            x0, y0, x1, y1 = f[0]
+            self.size_panel.set_figure((y1 - y0, x1 - x0), f[1])
         title = os.path.basename(self.project_path or self.source_path or "")
         self.setWindowTitle(f"{APP} — {title}" if title else APP)
         self._update_canvas()
