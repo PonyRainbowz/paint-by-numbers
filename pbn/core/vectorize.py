@@ -87,6 +87,41 @@ class Drawing:
         return sum(not n.fits for n in self.numbers)
 
 
+def mirror_drawing(drawing: Drawing, horizontal: bool = True,
+                   vertical: bool = False) -> Drawing:
+    """The drawing mirrored left-right and/or top-bottom.
+
+    The outline and the lines are mirrored exactly, so the cut pieces of a
+    normal and a mirrored copy match. Each number moves to its mirrored spot
+    but is redrawn unmirrored, so it still reads correctly.
+    """
+    sx, sy = (-1.0 if horizontal else 1.0), (-1.0 if vertical else 1.0)
+    ox = drawing.width_mm if horizontal else 0.0
+    oy = drawing.height_mm if vertical else 0.0
+
+    def flip(p):
+        p = np.asarray(p, dtype=float)
+        return np.column_stack((ox + sx * p[:, 0], oy + sy * p[:, 1]))
+
+    numbers = []
+    for n in drawing.numbers:
+        x, y = ox + sx * n.x, oy + sy * n.y
+        numbers.append(Number(x, y, n.height, n.text, n.color, n.fits,
+                              text_strokes(n.text, x, y, n.height)))
+    return Drawing(drawing.width_mm, drawing.height_mm, [flip(p) for p in drawing.outline],
+                   [flip(p) for p in drawing.lines], numbers)
+
+
+def mirror_labels(labels: np.ndarray, horizontal: bool = True,
+                  vertical: bool = False) -> np.ndarray:
+    labels = np.asarray(labels)
+    if horizontal:
+        labels = labels[:, ::-1]
+    if vertical:
+        labels = labels[::-1, :]
+    return np.ascontiguousarray(labels)
+
+
 # ---------------------------------------------------------------- boundary tracing
 
 def boundary_chains(labels: np.ndarray) -> list[tuple[np.ndarray, bool]]:

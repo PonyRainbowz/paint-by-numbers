@@ -105,3 +105,27 @@ def test_view_style_background_and_mask():
 
     s = ViewStyle(mask_color=(1, 2, 3))
     assert ViewStyle.from_dict(s.to_dict()) == s
+
+
+def test_mirrored_export_keeps_numbers_readable(tmp_path):
+    from pbn.core.vectorize import build_drawing, mirror_drawing, text_strokes
+
+    labels = two_colors()
+    settings = Settings(width_mm=60)
+    d = build_drawing(labels, settings)
+    m = mirror_drawing(d, horizontal=True)
+    for a, b in zip(d.outline, m.outline):
+        assert np.allclose(b[:, 0], d.width_mm - a[:, 0]) and np.allclose(b[:, 1], a[:, 1])
+    for a, b in zip(d.numbers, m.numbers):
+        assert np.isclose(b.x, d.width_mm - a.x) and b.y == a.y and b.text == a.text
+        # Same glyph shapes as a normally drawn number at the new spot: not mirrored.
+        for s, t in zip(b.strokes, text_strokes(a.text, b.x, b.y, a.height)):
+            assert np.allclose(s, t)
+
+    st = DocumentState(mask=labels != EXCLUDED, labels=labels, palette=((255, 0, 0), (0, 0, 255)))
+    files = export(st, settings, str(tmp_path), "t",
+                   ExportOptions(mirror="horizontal", also_unmirrored=True))
+    names = {p.split("/")[-1] for p in files}
+    assert {"t.svg", "t_mirrored.svg", "t_mirrored.dxf", "t_mirrored_numbers.png"} <= names
+    only = export(st, settings, str(tmp_path / "only"), "t", ExportOptions(mirror="vertical"))
+    assert not any(p.endswith("/t.svg") for p in only)

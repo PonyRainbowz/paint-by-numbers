@@ -32,12 +32,21 @@ class ExportDialog(QDialog):
         self.dxf.setChecked(True)
         self.png = QCheckBox("Preview PNGs and color key")
         self.png.setChecked(True)
+        self.mirror = QComboBox()
+        self.mirror.addItem("No", "")
+        self.mirror.addItem("Left-right", "horizontal")
+        self.mirror.addItem("Top-bottom", "vertical")
+        self.also_unmirrored = QCheckBox("Also export the unmirrored version")
+        self.also_unmirrored.setChecked(True)
+        self.mirror.currentIndexChanged.connect(self._mirror_changed)
 
         form = QFormLayout()
         form.addRow("Folder", dir_row)
         form.addRow("File name", self.name)
         for w in (self.svg, self.dxf, self.png):
             form.addRow("", w)
+        form.addRow("Mirror", self.mirror)
+        form.addRow("", self.also_unmirrored)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Export")
         buttons.accepted.connect(self.accept)
@@ -46,9 +55,15 @@ class ExportDialog(QDialog):
         lay.addLayout(form)
         lay.addWidget(hint("All paths are hairlines at real size in mm. Red: cut. Blue: engrave "
                            "lines. Black: engrave numbers. Green: sheet outline, don't output. "
-                           "A _colors.txt lists the numbers with their colors."))
+                           "A _colors.txt lists the numbers with their colors. Mirrored files "
+                           "get a _mirrored suffix; their numbers stay readable, so don't "
+                           "flip them in the laser software."))
         lay.addWidget(buttons)
+        self._mirror_changed()
         self.resize(560, self.sizeHint().height())
+
+    def _mirror_changed(self, *_):
+        self.also_unmirrored.setEnabled(bool(self.mirror.currentData()))
 
     def _browse(self):
         d = QFileDialog.getExistingDirectory(self, "Export folder", self.dir.text())
@@ -57,7 +72,8 @@ class ExportDialog(QDialog):
 
     def options(self) -> ExportOptions:
         return ExportOptions(svg=self.svg.isChecked(), dxf=self.dxf.isChecked(),
-                             previews=self.png.isChecked())
+                             previews=self.png.isChecked(), mirror=self.mirror.currentData(),
+                             also_unmirrored=self.also_unmirrored.isChecked())
 
 
 class ColorButton(QPushButton):

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .model import DocumentState, Settings, hex_color
-from .vectorize import Drawing, build_drawing
+from .vectorize import Drawing, build_drawing, mirror_drawing, mirror_labels
 
 CUT_COLOR = "#ff0000"       # cut through: the outline of the figure
 LINES_COLOR = "#0000ff"     # engrave: region boundaries
@@ -20,6 +20,8 @@ class ExportOptions:
     svg: bool = True
     dxf: bool = True
     previews: bool = True
+    mirror: str = ""            # "", "horizontal" (left-right) or "vertical" (top-bottom)
+    also_unmirrored: bool = False  # with mirror: also write the normal files
 
 
 @dataclass
@@ -124,14 +126,36 @@ def write_dxf(path: str, drawing: Drawing, settings: Settings) -> None:
 
 def export(state: DocumentState, settings: Settings, out_dir: str, name: str,
            options: ExportOptions | None = None, drawing: Drawing | None = None) -> list[str]:
-    """Write all files. Returns the list of written files."""
+    """Write all files. Returns the list of written files.
+
+    With `options.mirror`, the files get a `_mirrored` suffix; with
+    `options.also_unmirrored`, the normal files are written as well.
+    """
+    options = options or ExportOptions()
+    os.makedirs(out_dir, exist_ok=True)
+    drawing = drawing or build_drawing(state.labels, settings)
+    labels = np.asarray(state.labels)
+    if not options.mirror:
+        return _export_set(state, settings, out_dir, name, options, drawing, labels)
+    h, v = options.mirror == "horizontal", options.mirror == "vertical"
+    written: list[str] = []
+    if options.also_unmirrored:
+        written += _export_set(state, settings, out_dir, name, options, drawing, labels)
+    written += _export_set(state, settings, out_dir, name + "_mirrored", options,
+                           mirror_drawing(drawing, h, v), mirror_labels(labels, h, v),
+                           note=f"Mirrored {'left-right' if h else 'top-bottom'}; "
+                                "numbers are not mirrored.")
+    return written
+
+
+def _export_set(state: DocumentState, settings: Settings, out_dir: str, name: str,
+                options: ExportOptions, drawing: Drawing, labels: np.ndarray,
+                note: str = "") -> list[str]:
+    """Write one set of files (laser files, previews, color key) for `drawing`."""
     from PIL import Image
 
     from .render import render_drawing, render_legend
 
-    options = options or ExportOptions()
-    os.makedirs(out_dir, exist_ok=True)
-    drawing = drawing or build_drawing(state.labels, settings)
     pl = placement(drawing, settings)
     written: list[str] = []
     if options.svg:
@@ -147,7 +171,7 @@ def export(state: DocumentState, settings: Settings, out_dir: str, name: str,
         for suffix, colored in (("numbers", False), ("painted", True)):
             p = os.path.join(out_dir, f"{name}_{suffix}.png")
             scale = min(2.0, 6000 / max(state.labels.shape))
-            Image.fromarray(render_drawing(drawing, state.labels, state.palette, mm, scale,
+            Image.fromarray(render_drawing(drawing, labels, state.palette, mm, scale,
                                            colored)).save(p)
             written.append(p)
         p = os.path.join(out_dir, f"{name}_colors.png")
@@ -157,7 +181,7 @@ def export(state: DocumentState, settings: Settings, out_dir: str, name: str,
     counts = np.bincount(np.asarray(state.labels).ravel(), minlength=256)
     mm2 = settings.mm_per_px(state.labels.shape[1]) ** 2
     summary = [
-        "Paint by numbers",
+        "Paint by numbers" + (f"  ({note})" if note else ""),
         f"Sheet: {_fmt(settings.sheet_w_mm)} x {_fmt(settings.sheet_h_mm)} mm",
         f"Figure: {_fmt(drawing.width_mm)} x {_fmt(drawing.height_mm)} mm at "
         f"({_fmt(pl.x)}, {_fmt(pl.y)}) mm"
