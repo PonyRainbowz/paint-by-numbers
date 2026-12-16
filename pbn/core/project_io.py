@@ -1,0 +1,55 @@
+"""Save and load .pbn projects (zip: source image, arrays and JSON state)."""
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from dataclasses import asdict
+
+import numpy as np
+from PIL import Image
+
+from .model import DocumentState, Settings
+
+FORMAT_VERSION = 1
+
+
+def _npy(arr: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    np.save(buf, np.asarray(arr))
+    return buf.getvalue()
+
+
+def save_project(path: str, source: np.ndarray, state: DocumentState, settings: Settings) -> None:
+    meta = {
+        "version": FORMAT_VERSION,
+        "settings": asdict(settings),
+        "palette": [list(c) for c in state.palette],
+        "description": state.description,
+    }
+    png = io.BytesIO()
+    Image.fromarray(source).save(png, format="PNG")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("project.json", json.dumps(meta, indent=2))
+        z.writestr("source.png", png.getvalue())
+        if state.mask is not None:
+            z.writestr("mask.npy", _npy(state.mask))
+        if state.labels is not None:
+            z.writestr("labels.npy", _npy(state.labels))
+
+
+def load_project(path: str) -> tuple[np.ndarray, DocumentState, Settings]:
+    with zipfile.ZipFile(path) as z:
+        meta = json.loads(z.read("project.json"))
+        source = np.asarray(Image.open(io.BytesIO(z.read("source.png"))).convert("RGB")).copy()
+        names = set(z.namelist())
+        mask = np.load(io.BytesIO(z.read("mask.npy"))) if "mask.npy" in names else None
+        labels = np.load(io.BytesIO(z.read("labels.npy"))) if "labels.npy" in names else None
+    known = Settings.__dataclass_fields__
+    settings = Settings(**{k: v for k, v in meta.get("settings", {}).items() if k in known})
+    if mask is None:
+        mask = np.ones(source.shape[:2], dtype=bool)
+    state = DocumentState(mask=mask, labels=labels,
+                          palette=tuple(tuple(c) for c in meta.get("palette", [])),
+                          description=meta.get("description", "Loaded project"))
+    return source, state, settings

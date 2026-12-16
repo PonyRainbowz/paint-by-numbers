@@ -1,0 +1,663 @@
+"""Main application window: wires panels, canvas, history and worker tasks."""
+from __future__ import annotations
+
+import math
+import os
+
+import numpy as np
+from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QLabel, QListWidget,
+                               QMainWindow, QMenu, QMessageBox, QScrollArea, QTabWidget,
+                               QToolBar)
+
+from ..core import cleanup, quantize, render
+from ..core import mask as masks
+from ..core.export import export, placement
+from ..core.history import History
+from ..core.model import EXCLUDED, DocumentState, Settings, hex_color
+from ..core.project_io import load_project, save_project
+from ..core.regions import FOUR
+from ..core.vectorize import build_drawing, remove_unnumberable
+from . import workers
+from .canvas import BRUSH, CLICK, PAN, ImageCanvas
+from .cleanup_panel import CleanupPanel
+from .dialogs import ExportDialog
+from .mask_panel import MaskPanel
+from .palette_panel import PalettePanel
+from .quantize_panel import QuantizePanel
+from .size_panel import SizePanel
+
+VIEWS = [
+    ("original", "Original + mask"),
+    ("quantized", "Reduced colors"),
+    ("numbers", "Paint by numbers"),
+    ("painted", "Painted preview"),
+]
+PREVIEW_SCALE = 2.0  # preview pixels per working pixel for the vector views
+IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff *.webp)"
+PROJECT_FILTER = "Paint by numbers project (*.pbn)"
+APP = "Paint by numbers"
+
+
+def _drawing_key(state: DocumentState, s: Settings):
+    return (id(state.labels), s.width_mm, s.simplify_mm, s.smooth, s.min_font_mm, s.max_font_mm)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP)
+        self.resize(1500, 950)
+        self.settings = Settings()
+        self.history = History()
+        self.source: np.ndarray | None = None
+        self.source_path: str | None = None
+        self.project_path: str | None = None
+        self._tasks: set = set()
+        self._busy = 0
+        self._highlight: int | None = None
+        # Vector drawing of the current state, built in the background.
+        self._drawing = None          # (key, labels, Drawing)
+        self._drawing_task = None
+        self._drawing_timer = QTimer(self)
+        self._drawing_timer.setSingleShot(True)
+        self._drawing_timer.setInterval(250)
+        self._drawing_timer.timeout.connect(self._build_drawing)
+
+        self.canvas = ImageCanvas()
+        self.setCentralWidget(self.canvas)
+        self.canvas.clicked.connect(self._canvas_click)
+        self.canvas.contextRequested.connect(self._canvas_menu)
+        self.canvas.hovered.connect(self._hover)
+        self.canvas.stroked.connect(self._stroke)
+
+        # Left: mask, color reduction and cleanup.
+        self.mask_panel = MaskPanel()
+        self.quantize_panel = QuantizePanel()
+        self.cleanup_panel = CleanupPanel()
+        left = QTabWidget()
+        left.addTab(self._scroll(self.mask_panel), "1. Mask")
+        left.addTab(self._scroll(self.quantize_panel), "2. Colors")
+        left.addTab(self._scroll(self.cleanup_panel), "3. Clean up")
+        self._dock("Image", left, Qt.DockWidgetArea.LeftDockWidgetArea)
+
+        # Right: size & export, palette, history.
+        self.size_panel = SizePanel(self.settings)
+        self.palette_panel = PalettePanel()
+        self.history_list = QListWidget()
+        self.history_list.currentRowChanged.connect(self._history_jump)
+        right = QTabWidget()
+        right.addTab(self._scroll(self.size_panel), "4. Size && export")
+        right.addTab(self.palette_panel, "Palette")
+        right.addTab(self.history_list, "History")
+        self._dock("Output", right, Qt.DockWidgetArea.RightDockWidgetArea)
+
+        self.mask_panel.autoRequested.connect(self._auto_mask)
+        self.mask_panel.toolChanged.connect(self._tool_changed)
+        self.mask_panel.brushChanged.connect(self._brush_changed)
+        self.mask_panel.opRequested.connect(self._mask_op)
+        self.mask_panel.resetRequested.connect(
+            lambda: self._set_mask("Include everything", lambda m: np.ones_like(m)))
+        self.mask_panel.invertRequested.connect(lambda: self._set_mask("Invert mask", lambda m: ~m))
+        self.quantize_panel.applyRequested.connect(self._quantize)
+        self.quantize_panel.pickToggled.connect(self._pick_toggled)
+        self.cleanup_panel.opRequested.connect(self._cleanup)
+        self.palette_panel.recolorRequested.connect(self._recolor_palette)
+        self.palette_panel.mergeRequested.connect(self._merge_palette)
+        self.palette_panel.selected.connect(self._palette_selected)
+        self.size_panel.settingsChanged.connect(self._settings_changed)
+        self.size_panel.exportRequested.connect(self.export)
+
+        self._build_actions()
+        self.status = QLabel()
+        self.statusBar().addPermanentWidget(self.status)
+        self._brush_changed(self.mask_panel.brush.value())
+        self._refresh()
+
+    # ------------------------------------------------------------ layout helpers
+    def _scroll(self, w):
+        s = QScrollArea()
+        s.setWidget(w)
+        s.setWidgetResizable(True)
+        s.setMinimumWidth(340)
+        return s
+
+    def _dock(self, title, widget, area):
+        d = QDockWidget(title, self)
+        d.setWidget(widget)
+        d.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable
+                      | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        self.addDockWidget(area, d)
+        return d
+
+    def _build_actions(self):
+        def act(text, slot, shortcut=None, menu=None):
+            a = QAction(text, self)
+            a.triggered.connect(slot)
+            if shortcut:
+                a.setShortcut(QKeySequence(shortcut))
+            if menu is not None:
+                menu.addAction(a)
+            return a
+
+        m = self.menuBar().addMenu("&File")
+        act("Open image…", self.open_image, QKeySequence.StandardKey.Open, m)
+        act("Open project…", self.open_project, "Ctrl+Shift+O", m)
+        act("Save project", self.save_project, QKeySequence.StandardKey.Save, m)
+        act("Save project as…", lambda: self.save_project(ask=True), "Ctrl+Shift+S", m)
+        m.addSeparator()
+        self.export_action = act("Export…", self.export, "Ctrl+E", m)
+        m.addSeparator()
+        act("Quit", self.close, QKeySequence.StandardKey.Quit, m)
+
+        m = self.menuBar().addMenu("&Edit")
+        self.undo_action = act("Undo", self.undo, QKeySequence.StandardKey.Undo, m)
+        self.redo_action = act("Redo", self.redo, "Ctrl+Shift+Z", m)
+        self.redo_action.setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")])
+        m.addSeparator()
+        act("Smaller brush", lambda: self.mask_panel.brush.setValue(
+            max(1, int(self.mask_panel.brush.value() / 1.25))), "[", m)
+        act("Bigger brush", lambda: self.mask_panel.brush.setValue(
+            int(math.ceil(self.mask_panel.brush.value() * 1.25))), "]", m)
+
+        m = self.menuBar().addMenu("&View")
+        act("Fit to window", self.canvas.fit, "F", m)
+        act("Clear highlight", self._clear_highlight, "Esc", m)
+        tb = QToolBar("View")
+        tb.setMovable(False)
+        self.addToolBar(tb)
+        tb.addAction(self.undo_action)
+        tb.addAction(self.redo_action)
+        tb.addSeparator()
+        tb.addWidget(QLabel(" View: "))
+        self.view = QComboBox()
+        for i, (key, label) in enumerate(VIEWS):
+            self.view.addItem(label, key)
+            act(label, lambda _=False, i=i: self.view.setCurrentIndex(i), str(i + 1), m)
+        self.view.currentIndexChanged.connect(self._update_canvas)
+        tb.addWidget(self.view)
+        tb.addSeparator()
+        tb.addAction(self.export_action)
+
+    # ------------------------------------------------------------ state
+    @property
+    def state(self) -> DocumentState | None:
+        return self.history.current
+
+    def mm_per_px(self) -> float | None:
+        return self.settings.mm_per_px(self.source.shape[1]) if self.source is not None else None
+
+    def _commit(self, state: DocumentState) -> None:
+        self.history.push(state)
+        self._refresh()
+
+    def _refresh(self):
+        s = self.state
+        has_labels = s is not None and s.labels is not None and len(s.palette) > 0
+        self.palette_panel.set_state(s.labels if has_labels else None, s.palette if s else ())
+        self.cleanup_panel.set_palette(s.palette if s else ())
+        self.cleanup_panel.set_scale(self.mm_per_px())
+        self.mask_panel.set_scale(self.mm_per_px())
+        if self._highlight is not None and (s is None or self._highlight >= len(s.palette)):
+            self._highlight = None
+        self.history_list.blockSignals(True)
+        self.history_list.clear()
+        for st in self.history.states:
+            self.history_list.addItem(st.description or "(step)")
+        self.history_list.setCurrentRow(self.history.index)
+        self.history_list.blockSignals(False)
+        self.undo_action.setEnabled(self.history.can_undo())
+        self.redo_action.setEnabled(self.history.can_redo())
+        self.export_action.setEnabled(has_labels)
+        self.size_panel.export_button.setEnabled(has_labels)
+        self.size_panel.set_image_shape(self.source.shape if self.source is not None else None)
+        title = os.path.basename(self.project_path or self.source_path or "")
+        self.setWindowTitle(f"{APP} — {title}" if title else APP)
+        self._update_canvas()
+
+    def _has_labels(self) -> bool:
+        s = self.state
+        return s is not None and s.labels is not None and len(s.palette) > 0
+
+    def _update_canvas(self):
+        s = self.state
+        mode = self.view.currentData()
+        if self.source is None or s is None:
+            self.canvas.set_image(None)
+            return
+        if mode == "original" or not self._has_labels():
+            self.canvas.set_image(render.render_mask(self.source, s.mask))
+            return
+        labels = np.asarray(s.labels)
+        if mode in ("numbers", "painted"):
+            d = self.drawing()
+            if d is not None:
+                img = render.render_drawing(d, labels, s.palette, self.mm_per_px(), PREVIEW_SCALE,
+                                            colored=mode == "painted", highlight=self._highlight)
+                self.canvas.set_image(img, PREVIEW_SCALE)
+                return
+            self._request_drawing()
+        img = render.render_labels(labels, s.palette)
+        if self._highlight is not None:
+            sel = labels == self._highlight
+            img[sel] = (img[sel] * 0.4 + np.array([255, 200, 0]) * 0.6).astype(np.uint8)
+        self.canvas.set_image(img)
+
+    # ------------------------------------------------------------ vector drawing
+    def drawing(self):
+        """The drawing for the current state and settings, or None if not built yet."""
+        s = self.state
+        if self._drawing is None or not self._has_labels():
+            return None
+        key, labels, d = self._drawing
+        if labels is s.labels and key == _drawing_key(s, self.settings):
+            return d
+        return None
+
+    def _request_drawing(self):
+        if self._has_labels():
+            self._drawing_timer.start()
+
+    def _build_drawing(self):
+        if self._drawing_task is not None or not self._has_labels():
+            return  # rebuilt when the running task finishes
+        s, settings = self.state, self.settings
+        key = _drawing_key(s, settings)
+        task = workers.Task(build_drawing, np.asarray(s.labels), settings)
+        self._drawing_task = task
+        self.statusBar().showMessage("Building lines and numbers…")
+
+        def done(d):
+            self._drawing_task = None
+            self._drawing = (key, s.labels, d)
+            self.statusBar().clearMessage()
+            if self.drawing() is None:
+                self._request_drawing()  # the state or settings changed meanwhile
+                return
+            pl = placement(d, self.settings)
+            msg = (f"{len(d.numbers)} regions, {len(d.lines)} lines")
+            if d.misfits:
+                msg += f" — {d.misfits} numbers don't fit their region (red)"
+            if not pl.fits:
+                msg += " — figure does not fit the sheet"
+            self.statusBar().showMessage(msg, 8000)
+            if self.view.currentData() in ("numbers", "painted"):
+                self._update_canvas()
+
+        def fail(err):
+            self._drawing_task = None
+            self.statusBar().clearMessage()
+            QMessageBox.warning(self, APP, err)
+
+        task.signals.done.connect(done)
+        task.signals.failed.connect(fail)
+        workers.start(task)
+
+    # ------------------------------------------------------------ background work
+    def _run(self, message: str, fn, on_done, *args, **kwargs):
+        task = workers.Task(fn, *args, **kwargs)
+        self._tasks.add(task)
+        self._set_busy(+1, message)
+
+        def finish(result):
+            self._tasks.discard(task)
+            self._set_busy(-1)
+            on_done(result)
+
+        def fail(err):
+            self._tasks.discard(task)
+            self._set_busy(-1)
+            QMessageBox.warning(self, APP, err)
+
+        task.signals.done.connect(finish)
+        task.signals.failed.connect(fail)
+        workers.start(task)
+
+    def _set_busy(self, delta: int, message: str = ""):
+        self._busy += delta
+        busy = self._busy > 0
+        for w in (self.mask_panel, self.quantize_panel, self.cleanup_panel, self.palette_panel):
+            w.setEnabled(not busy)
+        if busy:
+            self.statusBar().showMessage(message + "…")
+            self.setCursor(Qt.CursorShape.BusyCursor)
+        else:
+            self.statusBar().clearMessage()
+            self.unsetCursor()
+
+    def _labels_changed(self, description: str, fn, *args):
+        """Run a label-map operation in the background."""
+        base = self.state
+
+        def work():
+            labels, palette = fn(*args)
+            return base.evolve(labels=labels, palette=tuple(palette), description=description)
+
+        self._run(description, work, self._commit)
+
+    # ------------------------------------------------------------ file actions
+    def open_image(self):
+        last = QSettings().value("last_dir", os.path.expanduser("~"))
+        path, _ = QFileDialog.getOpenFileName(self, "Open image", last, IMAGE_FILTER)
+        if path:
+            self.load_image(path)
+
+    def load_image(self, path: str):
+        QSettings().setValue("last_dir", os.path.dirname(path))
+        tol = self.mask_panel.auto_tol.value()
+
+        def work():
+            img = quantize.load_image(path, self.settings.max_working_px)
+            m = masks.keep_largest(masks.auto_background(img, tol))
+            return img, m
+
+        def done(result):
+            img, m = result
+            self.source, self.source_path, self.project_path = img, path, None
+            self.history.reset(DocumentState(mask=np.ones(img.shape[:2], dtype=bool),
+                                             description="Open image"))
+            self.history.push(DocumentState(mask=m, description="Remove background"))
+            self._drawing = None
+            self.view.setCurrentIndex(0)
+            self._refresh()
+            self.canvas.fit()
+            if self.quantize_panel.apply.isEnabled():
+                self.quantize_panel._emit()  # start from a default color reduction
+
+        self._run("Loading image", work, done)
+
+    def open_project(self):
+        last = QSettings().value("last_dir", os.path.expanduser("~"))
+        path, _ = QFileDialog.getOpenFileName(self, "Open project", last, PROJECT_FILTER)
+        if path:
+            self.load_project_file(path)
+
+    def load_project_file(self, path: str):
+        try:
+            source, state, settings = load_project(path)
+        except Exception as e:
+            QMessageBox.warning(self, APP, f"Could not open project:\n{e}")
+            return
+        self.source, self.settings, self.project_path, self.source_path = source, settings, path, None
+        self.history.reset(state)
+        self._drawing = None
+        self.size_panel.set_settings(settings)
+        self.view.setCurrentIndex(2 if state.labels is not None else 0)
+        self._refresh()
+        self.canvas.fit()
+
+    def save_project(self, ask: bool = False):
+        if self.source is None or self.state is None:
+            return
+        path = self.project_path
+        if ask or not path:
+            base = os.path.splitext(self.source_path or "untitled")[0] + ".pbn"
+            path, _ = QFileDialog.getSaveFileName(self, "Save project", base, PROJECT_FILTER)
+            if not path:
+                return
+            if not path.endswith(".pbn"):
+                path += ".pbn"
+        save_project(path, self.source, self.state, self.settings)
+        self.project_path = path
+        self.statusBar().showMessage(f"Saved {path}", 4000)
+        self._refresh()
+
+    def export(self):
+        if not self._has_labels():
+            return
+        src = self.project_path or self.source_path or os.path.expanduser("~/paint_by_numbers")
+        stem = os.path.splitext(os.path.basename(src))[0]
+        base = QSettings().value("export_dir", "") or os.path.join(os.path.dirname(src),
+                                                                    stem + "_laser")
+        dlg = ExportDialog(base, stem, self)
+        if not dlg.exec():
+            return
+        out_dir, name, options = dlg.dir.text(), dlg.name.text() or stem, dlg.options()
+        QSettings().setValue("export_dir", out_dir)
+
+        def done(files):
+            QMessageBox.information(self, "Export finished",
+                                    f"Wrote {len(files)} files to\n{out_dir}")
+
+        self._run("Exporting", export, done, self.state, self.settings, out_dir, name, options,
+                  self.drawing())
+
+    def _settings_changed(self, settings: Settings):
+        self.settings = settings
+        self.cleanup_panel.set_scale(self.mm_per_px())
+        self.mask_panel.set_scale(self.mm_per_px())
+        self._update_canvas()
+
+    # ------------------------------------------------------------ history
+    def undo(self):
+        self.history.undo()
+        self._refresh()
+
+    def redo(self):
+        self.history.redo()
+        self._refresh()
+
+    def _history_jump(self, row: int):
+        if row >= 0 and row != self.history.index:
+            self.history.jump(row)
+            self._refresh()
+
+    # ------------------------------------------------------------ mask
+    def _set_mask(self, description: str, fn):
+        """Apply fn(old_mask) -> new mask in the background and commit it."""
+        s, src = self.state, self.source
+        if s is None or src is None:
+            return
+
+        def work():
+            new = np.asarray(fn(np.asarray(s.mask)), dtype=bool)
+            if not new.any():
+                raise ValueError("That would remove the whole figure")
+            return masks.apply_mask(s, src, new, description)
+
+        self._run(description, work, self._commit)
+
+    def _auto_mask(self, tol: int):
+        src = self.source
+        if src is not None:
+            self._set_mask("Remove background",
+                           lambda m: masks.keep_largest(masks.auto_background(src, tol)))
+
+    def _tool_changed(self, tool: str):
+        kind = tool.split("_")[0]
+        self.canvas.set_tool({"pan": PAN, "brush": BRUSH, "wand": CLICK}[kind])
+        if kind == "brush":
+            self._brush_changed(self.mask_panel.brush.value())
+        if self.quantize_panel.pick.isChecked() and kind != "pan":
+            self.quantize_panel.pick.setChecked(False)
+
+    def _brush_changed(self, r: int):
+        from PySide6.QtGui import QColor
+
+        self.canvas.brush_radius = r
+        include = self.mask_panel.tool() == "brush_include"
+        self.canvas.brush_color = QColor(80, 255, 120, 140) if include else QColor(255, 60, 60, 140)
+
+    def _stroke(self, points: list):
+        if self.source is None or not points:
+            return
+        include = self.mask_panel.tool() == "brush_include"
+        shape, r = self.source.shape, self.mask_panel.brush.value()
+        if include:
+            self._set_mask("Paint in", lambda m: m | masks.brush(shape, points, r))
+        else:
+            self._set_mask("Paint out", lambda m: m & ~masks.brush(shape, points, r))
+
+    def _wand(self, y: int, x: int, include: bool):
+        src = self.source
+        tol, cont = self.mask_panel.wand_tol.value(), self.mask_panel.contiguous.isChecked()
+        if include:
+            self._set_mask("Wand: add", lambda m: m | masks.wand(src, y, x, tol, cont))
+        else:
+            self._set_mask("Wand: remove", lambda m: m & ~masks.wand(src, y, x, tol, cont))
+
+    def _mask_op(self, op: str, px: int):
+        radius = max(1, round(px / 2))
+        if op == "keep_largest":
+            self._set_mask("Keep largest piece", masks.keep_largest)
+        elif op == "fill_holes":
+            area = max(2, math.ceil(math.pi / 4 * px * px))
+            self._set_mask(f"Fill holes < {px} px", lambda m: masks.fill_holes(m, area))
+        elif op == "open":
+            self._set_mask(f"Remove thin parts < {px} px", lambda m: masks.open_mask(m, radius))
+        elif op == "close":
+            self._set_mask(f"Fill notches < {px} px", lambda m: masks.close_mask(m, radius))
+
+    # ------------------------------------------------------------ colors
+    def _quantize(self, params: dict):
+        s = self.state
+        if self.source is None or s is None:
+            return
+        names = {"kmeans": "K-means", "fixed": "Fixed palette",
+                 "median_cut": "Median cut", "octree": "Octree"}
+        desc = names[params["method"]]
+        if params["method"] != "fixed":
+            desc += f", {params['k']} colors"
+        src, m = self.source, np.asarray(s.mask)
+        self._labels_changed(desc, lambda: quantize.quantize_masked(src, m, **params))
+        if self.view.currentData() == "original":
+            self.view.setCurrentIndex(1)
+
+    def _cleanup(self, tool: str, px: int, target):
+        s = self.state
+        if not self._has_labels():
+            return
+        labels, palette = np.asarray(s.labels), s.palette
+        radius = max(1, round(px / 2))
+        what = f" ({target + 1}: {hex_color(palette[target])})" if target is not None else ""
+        M = cleanup.masked
+        if tool == "unnumbered":
+            mm, size = self.mm_per_px(), self.settings.min_font_mm
+            fn = lambda: (remove_unnumberable(labels, mm, size, target), palette)
+            desc = f"Remove patches too small for a {size:g} mm number"
+        elif tool == "remove_small":
+            area = max(2, math.ceil(math.pi / 4 * px * px))
+            fn = lambda: (M(cleanup.remove_small_regions, labels, area, target), palette)
+            desc = f"Remove patches < {px} px"
+        elif tool == "open":
+            fn = lambda: (M(cleanup.open_labels, labels, radius, target), palette)
+            desc = f"Shrink & grow {px} px"
+        elif tool == "close":
+            fn = lambda: (M(cleanup.close_labels, labels, radius, target), palette)
+            desc = f"Grow & shrink {px} px"
+        elif tool in ("open_each", "close_each"):
+            mode = tool.split("_")[0]
+            fn = lambda: (M(cleanup.morph_each_region, labels, radius, mode, target), palette)
+            desc = (f"Deflate & inflate each patch {px} px" if mode == "open"
+                    else f"Inflate & deflate each patch {px} px")
+        else:
+            fn = lambda: (M(cleanup.majority_filter, labels, radius, target), palette)
+            desc = f"Smooth {px} px"
+        self._labels_changed(desc + what, lambda: quantize.compact_masked(*fn()))
+
+    def _recolor_palette(self, index: int, color):
+        s = self.state
+        palette = list(s.palette)
+        palette[index] = tuple(color)
+        self._commit(s.evolve(palette=tuple(palette), description=f"Recolor {hex_color(color)}"))
+
+    def _merge_palette(self, keep: int, merge: list):
+        s = self.state
+        labels = np.asarray(s.labels)
+        self._labels_changed(f"Merge {len(merge) + 1} colors",
+                             cleanup.merge_colors, labels, s.palette, keep, merge)
+
+    def _palette_selected(self, index: int):
+        self._highlight = index
+        self.cleanup_panel.select_target(index)
+        self._update_canvas()
+
+    def _clear_highlight(self):
+        if self._highlight is not None:
+            self._highlight = None
+            self.palette_panel.list.clearSelection()
+            self._update_canvas()
+
+    def _repaint_region(self, y: int, x: int, color: int | None):
+        """Give the patch under (y, x) another color, or exclude it (color None)."""
+        from scipy import ndimage
+
+        s = self.state
+        labels = np.array(s.labels)
+        lab, _ = ndimage.label(labels == labels[y, x], structure=FOUR)
+        region = lab == lab[y, x]
+        if color is None:
+            mask = np.asarray(s.mask) & ~region
+            self._commit(masks.apply_mask(s, self.source, mask, "Exclude patch"))
+            return
+        labels[region] = color
+        labels, palette = quantize.compact_masked(labels, s.palette)
+        self._commit(s.evolve(labels=labels, palette=tuple(palette),
+                              description=f"Paint patch as {color + 1}"))
+
+    # ------------------------------------------------------------ canvas interaction
+    def _pick_toggled(self, on: bool):
+        if on:
+            self.mask_panel.tools.button(0).click()  # pan tool; clicks pick colors
+            self.canvas.set_tool(CLICK)
+            self.view.setCurrentIndex(0)
+            self.statusBar().showMessage("Click the image to add colors to the palette list")
+        else:
+            self.canvas.set_tool(PAN)
+            self.statusBar().clearMessage()
+
+    def _canvas_click(self, y: int, x: int, mod: bool = False):
+        if self.source is None:
+            return
+        if self.quantize_panel.pick.isChecked():
+            self.quantize_panel.add_color(tuple(int(c) for c in self.source[y, x]))
+            return
+        tool = self.mask_panel.tool()
+        if tool.startswith("wand"):
+            self._wand(y, x, (tool == "wand_include") != mod)
+            return
+        if self._has_labels() and self.view.currentData() != "original":
+            c = int(self.state.labels[y, x])
+            if c == EXCLUDED:
+                self._clear_highlight()
+            else:
+                self.palette_panel.list.setCurrentRow(c)  # highlights via the palette panel
+
+    def _canvas_menu(self, y: int, x: int, pos):
+        if not self._has_labels():
+            return
+        s = self.state
+        c = int(s.labels[y, x])
+        if c == EXCLUDED:
+            return
+        menu = QMenu(self)
+        menu.addAction(f"Color {c + 1}: {hex_color(s.palette[c])}").setEnabled(False)
+        sub = menu.addMenu("Paint this patch as")
+        from .widgets import color_icon
+        for i, col in enumerate(s.palette):
+            if i != c:
+                sub.addAction(color_icon(col), f"{i + 1}: {hex_color(col)}").triggered.connect(
+                    lambda _=False, i=i: self._repaint_region(y, x, i))
+        menu.addAction("Exclude this patch from the figure").triggered.connect(
+            lambda: self._repaint_region(y, x, None))
+        menu.addSeparator()
+        menu.addAction("Recolor this palette color…").triggered.connect(
+            lambda: self.palette_panel.recolor(c))
+        menu.addAction("Use color as cleanup target").triggered.connect(
+            lambda: self.cleanup_panel.select_target(c))
+        menu.exec(pos)
+
+    def _hover(self, y: int, x: int):
+        if y < 0 or self.source is None:
+            self.status.setText("")
+            return
+        mm = self.mm_per_px()
+        txt = f"x {x}, y {y} px   ({x * mm:.1f}, {y * mm:.1f} mm)"
+        s = self.state
+        if s is not None and s.mask is not None and not s.mask[y, x]:
+            txt += "   ·   excluded"
+        elif self._has_labels() and s.labels[y, x] != EXCLUDED:
+            c = int(s.labels[y, x])
+            txt += f"   ·   color {c + 1} {hex_color(s.palette[c])}"
+        self.status.setText(txt)

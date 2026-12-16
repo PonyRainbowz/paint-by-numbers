@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pbn"
+version = "0.1.0"
+description = "Turn an image into a laser-cut and engraved paint-by-numbers piece"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "scipy",
+    "scikit-image",
+    "scikit-learn",
+    "opencv-python-headless",
+    "pillow",
+    "PySide6",
+    "ezdxf",
+    "shapely>=2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+pbn = "pbn.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["pbn*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

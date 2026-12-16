@@ -1,0 +1,70 @@
+import numpy as np
+
+from pbn.core import cleanup, mask, quantize
+from pbn.core.export import ExportOptions, export
+from pbn.core.model import EXCLUDED, DocumentState, Settings
+from pbn.core.vectorize import boundary_chains, build_drawing, remove_unnumberable
+
+
+def two_colors():
+    labels = np.full((40, 60), EXCLUDED, dtype=np.uint8)
+    labels[5:35, 5:30] = 0
+    labels[5:35, 30:55] = 1
+    return labels
+
+
+def test_shared_boundary_is_one_line():
+    chains = boundary_chains(two_colors())
+    inner = [p for p, outline in chains if not outline]
+    assert len(inner) == 1
+    p = inner[0]
+    assert np.allclose(p[:, 0], 30) and {p[0, 1], p[-1, 1]} == {5, 35}
+    outline = [p for p, o in chains if o]
+    # The outline is split where the inner line meets it, into two pieces.
+    assert len(outline) == 2
+
+
+def test_drawing_outline_is_closed_and_numbered():
+    s = Settings(width_mm=60, min_font_mm=2, max_font_mm=10)
+    d = build_drawing(two_colors(), s)
+    assert len(d.outline) == 1 and np.allclose(d.outline[0][0], d.outline[0][-1])
+    assert sorted(n.text for n in d.numbers) == ["1", "2"]
+    assert d.misfits == 0
+
+
+def test_remove_unnumberable_keeps_mask():
+    labels = two_colors()
+    labels[10:12, 10:12] = 1  # tiny patch
+    out = remove_unnumberable(labels, 1.0, 3.0)
+    assert (out[10:12, 10:12] == 0).all()
+    assert ((out == EXCLUDED) == (labels == EXCLUDED)).all()
+
+
+def test_masked_cleanup_and_quantize_respect_mask():
+    rng = np.random.default_rng(0)
+    img = rng.integers(0, 255, (30, 30, 3), dtype=np.uint8)
+    m = np.zeros((30, 30), dtype=bool)
+    m[5:25, 5:25] = True
+    labels, pal = quantize.quantize_masked(img, m, method="kmeans", k=3)
+    assert ((labels == EXCLUDED) == ~m).all() and len(pal) == 3
+    out = cleanup.masked(cleanup.majority_filter, labels, 2)
+    assert ((out == EXCLUDED) == ~m).all()
+
+
+def test_auto_background_and_keep_largest():
+    img = np.full((50, 50, 3), 255, dtype=np.uint8)
+    img[10:40, 10:40] = (200, 0, 0)
+    img[20:25, 20:25] = 255     # enclosed white stays part of the figure
+    img[45:48, 45:48] = (0, 0, 0)  # "signature"
+    m = mask.keep_largest(mask.auto_background(img, 30))
+    assert m[22, 22] and m[15, 15] and not m[46, 46] and not m[0, 0]
+
+
+def test_export_writes_files(tmp_path):
+    labels = two_colors()
+    st = DocumentState(mask=labels != EXCLUDED, labels=labels, palette=((255, 0, 0), (0, 0, 255)))
+    files = export(st, Settings(width_mm=60), str(tmp_path), "t", ExportOptions())
+    names = {p.split("/")[-1] for p in files}
+    assert {"t.svg", "t.dxf", "t_colors.txt", "t_numbers.png"} <= names
+    svg = (tmp_path / "t.svg").read_text()
+    assert 'width="640mm"' in svg and 'id="cut"' in svg

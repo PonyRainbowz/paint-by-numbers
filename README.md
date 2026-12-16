@@ -1,0 +1,38 @@
+# Paint by numbers
+
+Turn an image into a laser-cut paint-by-numbers piece: the outline of the figure is cut out of the sheet, and the lines between colors and the color numbers are engraved. The defaults are set for a 640 × 1220 mm sheet of plywood.
+
+1. **Mask**: choose what is part of the figure. When an image is opened, the background connected to the image border is removed and only the largest piece is kept, which also drops a separate signature. Then:
+   - **Brush**: drag to paint parts out or back in. Use `[` and `]` to change the brush size.
+   - **Wand**: click to remove or add an area of similar color, such as background enclosed between spokes. Hold Ctrl or Shift while clicking to do the opposite.
+   - **Keep largest piece**, **Fill holes**, **Remove thin parts** (parts too fragile to cut) and **Fill notches**.
+2. **Colors**: reduce the figure's colors with k-means, a fixed palette, median cut or octree. The background is not counted.
+3. **Clean up**: remove patches too small for a number, remove small patches, open, close, or smooth. Right-click a patch to paint it as another color or to exclude it.
+4. **Size & export**: set the figure size (**Fit to sheet** makes it as big as the sheet allows), the sheet size, the margin and the range of number heights. Numbers are as big as fits in their region. Numbers that don't fit at the smallest height are shown in red.
+
+Views (keys 1 to 4): Original + mask, Reduced colors, Paint by numbers, Painted preview. Click a color in the Palette tab, or a patch on the canvas, to highlight that color. Every step goes into the history (Ctrl+Z / Ctrl+Shift+Z). Projects save as `.pbn`.
+
+## Export
+
+- `name.svg` and `name.dxf`, at real size in mm, with the figure centered on the sheet. Everything is hairlines:
+  - red `#ff0000` / layer `CUT`: the outline
+  - blue `#0000ff` / layer `ENGRAVE_LINES`: the lines between colors. Shared borders are a single line, so nothing is engraved twice.
+  - black `#000000` / layer `ENGRAVE_NUMBERS`: the numbers, in a single-stroke font, so they can be engraved as lines
+  - green `#00c000` / layer `SHEET`: the sheet outline. It is only a reference, so set it to not output (it can be turned off).
+- `name_numbers.png`, `name_painted.png`: previews.
+- `name_colors.png`, `name_colors.txt`: the color key, with the area per color.
+
+## Run
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+./run.sh [image.png | project.pbn]
+```
+
+Tests: `.venv/bin/pytest`
+
+## Layout
+
+- `pbn/core/`: the processing code, with no Qt dependency: mask, quantize, cleanup, vectorize (boundary tracing, number placement, stroke font), render, export, history, project I/O.
+- `pbn/gui/`: the PySide6 interface.

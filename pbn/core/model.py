@@ -1,0 +1,71 @@
+"""Data model: settings and immutable document states."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+RGB = tuple[int, int, int]
+
+# Label value for pixels that are not part of the figure (background, painted out).
+EXCLUDED = 255
+
+
+@dataclass
+class Settings:
+    """Physical output settings. Not part of undo history."""
+
+    width_mm: float = 600.0          # width of the figure (image width)
+    sheet_w_mm: float = 640.0
+    sheet_h_mm: float = 1220.0
+    margin_mm: float = 10.0          # keep this far from the sheet edge
+    simplify_mm: float = 0.3         # Douglas-Peucker tolerance for all paths
+    smooth: bool = True              # Chaikin-smooth all paths
+    min_font_mm: float = 5.0         # number height range; numbers shrink to fit small regions
+    max_font_mm: float = 18.0
+    engrave_outline: bool = False    # also engrave the outline (besides cutting it)
+    sheet_outline: bool = True       # draw the sheet border (not to be cut) as a reference
+    max_working_px: int = 2000       # long side of the working image
+
+    def mm_per_px(self, image_width_px: int) -> float:
+        return self.width_mm / max(1, image_width_px)
+
+    def height_mm(self, image_shape: tuple[int, int]) -> float:
+        h, w = image_shape[:2]
+        return h * self.mm_per_px(w)
+
+
+@dataclass(frozen=True)
+class DocumentState:
+    """One undoable snapshot of the document.
+
+    mask:    (H, W) bool, True where the pixel belongs to the figure
+    labels:  (H, W) uint8 palette index per pixel, EXCLUDED outside the mask
+    palette: colors of the quantized image; color i is painted as number i + 1
+    """
+
+    mask: np.ndarray | None = None
+    labels: np.ndarray | None = None
+    palette: tuple[RGB, ...] = ()
+    description: str = ""
+
+    def __post_init__(self):
+        for arr in (self.mask, self.labels):
+            if arr is not None:
+                arr.setflags(write=False)
+
+    def evolve(self, **changes) -> "DocumentState":
+        return replace(self, **changes)
+
+
+def as_rgb(color) -> RGB:
+    r, g, b = (int(round(float(c))) for c in color[:3])
+    return (max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
+
+
+def hex_color(color: RGB) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*color)
+
+
+def palette_array(palette) -> np.ndarray:
+    return np.asarray(palette, dtype=np.uint8).reshape(-1, 3)
