@@ -300,3 +300,33 @@ def test_laser_files_have_curves():
         write_dxf(os.path.join(tmp, "b.dxf"), d, Settings(width_mm=100, dxf_curves="polyline"))
         types = {e.dxftype() for e in ezdxf.readfile(os.path.join(tmp, "b.dxf")).modelspace()}
         assert "SPLINE" not in types
+
+
+def test_paint_fix_and_fill_stay_inside_the_figure():
+    from pbn.core.paint import fill_patch, fix, paint
+
+    labels = np.full((40, 40), EXCLUDED, np.uint8)
+    labels[5:35, 5:35] = 0
+    labels[5:35, 20:35] = 1
+    labels[12:14, 10:12] = 2                     # a speck of color 2 inside color 0
+    area = np.zeros((40, 40), bool)
+    area[0:40, 0:8] = True                       # reaches outside the figure
+
+    painted = paint(labels, area, 1)
+    assert (painted[:, :5] == EXCLUDED).all()    # outside untouched
+    assert (painted[5:35, 5:8] == 1).all()
+
+    speck = np.zeros((40, 40), bool)
+    speck[11:15, 9:13] = True
+    fixed = fix(labels, speck)
+    assert (fixed[12:14, 10:12] == 0).all()      # filled from its surroundings
+    assert set(np.unique(fixed[speck])) <= {0}   # only colors that were next to it
+    assert (fixed == EXCLUDED).sum() == (labels == EXCLUDED).sum()
+
+    edge = np.zeros((40, 40), bool)
+    edge[3:8, 3:8] = True                        # straddles the outline
+    assert (fix(labels, edge) == EXCLUDED).sum() == (labels == EXCLUDED).sum()
+
+    filled = fill_patch(labels, 20, 25, 0)
+    assert (filled[5:35, 20:35] == 0).all() and filled[12, 10] == 2
+    assert np.array_equal(fill_patch(labels, 0, 0, 1), labels)  # outside: nothing

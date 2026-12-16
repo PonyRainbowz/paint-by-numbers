@@ -12,14 +12,13 @@ from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QLabel, QLis
                                QMainWindow, QMenu, QMessageBox, QScrollArea, QTabWidget,
                                QToolBar)
 
-from ..core import cleanup, quantize, render, resample
+from ..core import cleanup, paint, quantize, render, resample
 from ..core import mask as masks
 from ..core.export import export, placement, write_color_key
 from ..core.fit import figure_box, figure_hull
 from ..core.history import History
 from ..core.model import EXCLUDED, DocumentState, Settings, hex_color
 from ..core.project_io import load_project, save_project
-from ..core.regions import FOUR
 from ..core.vectorize import build_drawing, remove_unnumberable
 from . import workers
 from .canvas import BRUSH, CLICK, PAN, ImageCanvas
@@ -111,6 +110,9 @@ class MainWindow(QMainWindow):
         self.quantize_panel.applyRequested.connect(self._quantize)
         self.quantize_panel.pickToggled.connect(self._pick_toggled)
         self.cleanup_panel.opRequested.connect(self._cleanup)
+        self.cleanup_panel.paintToolChanged.connect(self._paint_tool_changed)
+        self.cleanup_panel.paintBrushChanged.connect(lambda _: self._update_brush())
+        self.cleanup_panel.paintColorChanged.connect(self._update_brush)
         self.palette_panel.recolorRequested.connect(self._recolor_palette)
         self.palette_panel.mergeRequested.connect(self._merge_palette)
         self.palette_panel.selected.connect(self._palette_selected)
@@ -169,10 +171,10 @@ class MainWindow(QMainWindow):
         self.redo_action = act("Redo", self.redo, "Ctrl+Shift+Z", m)
         self.redo_action.setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")])
         m.addSeparator()
-        act("Smaller brush", lambda: self.mask_panel.brush.setValue(
-            max(1, int(self.mask_panel.brush.value() / 1.25))), "[", m)
-        act("Bigger brush", lambda: self.mask_panel.brush.setValue(
-            int(math.ceil(self.mask_panel.brush.value() * 1.25))), "]", m)
+        act("Smaller brush", lambda: self._brush_spin().setValue(
+            max(1, int(self._brush_spin().value() / 1.25))), "[", m)
+        act("Bigger brush", lambda: self._brush_spin().setValue(
+            int(math.ceil(self._brush_spin().value() * 1.25))), "]", m)
 
         m = self.menuBar().addMenu("&View")
         act("Fit to window", self.canvas.fit, "F", m)
@@ -569,22 +571,79 @@ class MainWindow(QMainWindow):
                            lambda m: masks.keep_largest(masks.auto_background(src, tol)))
 
     def _tool_changed(self, tool: str):
+        """A mask tool was chosen; it replaces any paint tool."""
         kind = tool.split("_")[0]
+        if kind != "pan":
+            self.cleanup_panel.set_paint_tool("off")
         self.canvas.set_tool({"pan": PAN, "brush": BRUSH, "wand": CLICK}[kind])
-        if kind == "brush":
-            self._brush_changed(self.mask_panel.brush.value())
+        self._update_brush()
         if self.quantize_panel.pick.isChecked() and kind != "pan":
             self.quantize_panel.pick.setChecked(False)
 
+    def _paint_tool_changed(self, tool: str):
+        """A paint tool (Clean up tab) was chosen; it replaces any mask tool."""
+        if tool == "off":
+            self.canvas.set_tool(PAN)
+            return
+        self.mask_panel.tools.button(0).setChecked(True)  # mask tool: pan, without its signal
+        if self.quantize_panel.pick.isChecked():
+            self.quantize_panel.pick.setChecked(False)
+        self.canvas.set_tool(CLICK if tool == "fill" else BRUSH)
+        if self._has_labels() and self.view.currentData() == "original":
+            self.view.setCurrentIndex(1)  # paint on the reduced colors
+        self._update_brush()
+
+    def _paint_active(self) -> bool:
+        return self.cleanup_panel.paint_tool() != "off"
+
+    def _brush_spin(self):
+        return self.cleanup_panel.paint_brush if self._paint_active() else self.mask_panel.brush
+
     def _brush_changed(self, r: int):
+        self._update_brush()
+
+    def _update_brush(self):
+        """Brush ring size and stroke color for the active tool."""
         from PySide6.QtGui import QColor
 
-        self.canvas.brush_radius = r
+        self.canvas.brush_radius = self._brush_spin().value()
+        if self._paint_active():
+            tool, s = self.cleanup_panel.paint_tool(), self.state
+            idx = self.cleanup_panel.paint_index()
+            if tool == "brush" and s is not None and idx is not None and idx < len(s.palette):
+                self.canvas.brush_color = QColor(*s.palette[idx], 200)
+            else:
+                self.canvas.brush_color = QColor(255, 255, 255, 140)
+            return
         include = self.mask_panel.tool() == "brush_include"
         self.canvas.brush_color = QColor(80, 255, 120, 140) if include else QColor(255, 60, 60, 140)
 
+    def _paint_labels(self, description: str, fn):
+        """Apply a hand edit fn(labels) -> labels now (strokes are quick, and in order)."""
+        s = self.state
+        if not self._has_labels():
+            return
+        try:
+            labels = fn(np.asarray(s.labels))
+        except ValueError as err:
+            self.statusBar().showMessage(str(err), 5000)
+            return
+        if labels is s.labels or np.array_equal(labels, s.labels):
+            return
+        labels, palette = quantize.compact_masked(labels, s.palette)
+        self._commit(s.evolve(labels=labels, palette=tuple(palette), description=description))
+
     def _stroke(self, points: list):
         if self.source is None or not points:
+            return
+        if self._paint_active():
+            area = masks.brush(self.source.shape, points, self.cleanup_panel.paint_brush.value())
+            if self.cleanup_panel.paint_tool() == "fix":
+                self._paint_labels("Fix brush", lambda L: paint.fix(L, area))
+            else:
+                c = self.cleanup_panel.paint_index()
+                if c is not None:
+                    self._paint_labels(f"Brush {c + 1}", lambda L: paint.paint(L, area, c))
             return
         include = self.mask_panel.tool() == "brush_include"
         shape, r = self.source.shape, self.mask_panel.brush.value()
@@ -673,9 +732,11 @@ class MainWindow(QMainWindow):
                              cleanup.merge_colors, labels, s.palette, keep, merge)
 
     def _palette_selected(self, index: int):
-        # Only highlights: the cleanup target is chosen in the Clean up tab (or with the
-        # canvas menu), so a click to look at a patch does not limit the next cleanup.
+        # Highlights and sets the paint color. The cleanup target is chosen in the Clean up
+        # tab (or with the canvas menu), so a click to look at a patch does not limit the
+        # next cleanup.
         self._highlight = index
+        self.cleanup_panel.set_paint_index(index)
         self._update_canvas()
 
     def _clear_highlight(self):
@@ -686,20 +747,13 @@ class MainWindow(QMainWindow):
 
     def _repaint_region(self, y: int, x: int, color: int | None):
         """Give the patch under (y, x) another color, or exclude it (color None)."""
-        from scipy import ndimage
-
         s = self.state
-        labels = np.array(s.labels)
-        lab, _ = ndimage.label(labels == labels[y, x], structure=FOUR)
-        region = lab == lab[y, x]
         if color is None:
-            mask = np.asarray(s.mask) & ~region
+            mask = np.asarray(s.mask) & ~paint.patch_at(s.labels, y, x)
             self._commit(masks.apply_mask(s, self.source, mask, "Exclude patch"))
             return
-        labels[region] = color
-        labels, palette = quantize.compact_masked(labels, s.palette)
-        self._commit(s.evolve(labels=labels, palette=tuple(palette),
-                              description=f"Paint patch as {color + 1}"))
+        self._paint_labels(f"Paint patch as {color + 1}",
+                           lambda L: paint.fill_patch(L, y, x, color))
 
     # ------------------------------------------------------------ canvas interaction
     def _pick_toggled(self, on: bool):
@@ -717,6 +771,17 @@ class MainWindow(QMainWindow):
             return
         if self.quantize_panel.pick.isChecked():
             self.quantize_panel.add_color(tuple(int(c) for c in self.source[y, x]))
+            return
+        if self._paint_active() and self._has_labels():
+            c = int(self.state.labels[y, x])
+            if mod:  # Ctrl+click: pick the color under the mouse
+                if c != EXCLUDED:
+                    self.cleanup_panel.set_paint_index(c)
+                return
+            if self.cleanup_panel.paint_tool() == "fill":
+                idx = self.cleanup_panel.paint_index()
+                if idx is not None and c != EXCLUDED and c != idx:
+                    self._repaint_region(y, x, idx)
             return
         tool = self.mask_panel.tool()
         if tool.startswith("wand"):

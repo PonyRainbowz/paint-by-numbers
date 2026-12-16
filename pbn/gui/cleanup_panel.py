@@ -2,11 +2,19 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
-                               QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFormLayout, QGridLayout, QHBoxLayout,
+                               QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from ..core.model import hex_color
 from .widgets import color_icon, hint, section
+
+# Hand-painting tools for the reduced colors: key, label.
+PAINT_TOOLS = [
+    ("off", "Off (pan / select)"),
+    ("brush", "Brush"),
+    ("fix", "Fix brush"),
+    ("fill", "Fill patch"),
+]
 
 # key, title, explanation, default size in px
 TOOLS = [
@@ -32,10 +40,51 @@ TOOLS = [
 
 class CleanupPanel(QWidget):
     opRequested = Signal(str, int, object)  # tool, size in px, target palette index or None
+    paintToolChanged = Signal(str)          # one of PAINT_TOOLS
+    paintBrushChanged = Signal(int)         # radius in px
+    paintColorChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.mm_per_px: float | None = None
+        self._palette: tuple = ()
+
+        # Hand painting.
+        self.paint_tools = QButtonGroup(self)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        for i, (key, label) in enumerate(PAINT_TOOLS):
+            b = QPushButton(label)
+            b.setCheckable(True)
+            self.paint_tools.addButton(b, i)
+            grid.addWidget(b, i // 2, i % 2)
+        self.paint_tools.button(0).setChecked(True)
+        self.paint_tools.idClicked.connect(lambda i: self.paintToolChanged.emit(PAINT_TOOLS[i][0]))
+        tools_w = QWidget()
+        tools_w.setLayout(grid)
+        self.paint_color = QComboBox()
+        self.paint_color.currentIndexChanged.connect(lambda _: self.paintColorChanged.emit())
+        self.paint_brush = QSpinBox()
+        self.paint_brush.setRange(1, 500)
+        self.paint_brush.setValue(4)
+        self.paint_brush.setSuffix(" px")
+        self.paint_brush.valueChanged.connect(self.paintBrushChanged)
+        self.paint_brush.valueChanged.connect(self._update_mm)
+        self.paint_brush_mm = QLabel()
+        self.paint_brush_mm.setStyleSheet("color: palette(placeholder-text);")
+        brow = QHBoxLayout()
+        brow.setContentsMargins(0, 0, 0, 0)
+        brow.addWidget(self.paint_brush)
+        brow.addWidget(self.paint_brush_mm)
+        brow.addStretch()
+        bw = QWidget()
+        bw.setLayout(brow)
+        form = QFormLayout()
+        form.addRow("Color", self.paint_color)
+        form.addRow("Brush radius", bw)
+        paint_opts = QWidget()
+        paint_opts.setLayout(form)
+
         self.target = QComboBox()
         form = QFormLayout()
         form.addRow("Apply to", self.target)
@@ -43,6 +92,14 @@ class CleanupPanel(QWidget):
         head.setLayout(form)
 
         lay = QVBoxLayout(self)
+        lay.addWidget(section("Paint by hand", tools_w, paint_opts,
+                              hint("Brush paints the color. Fix brush fills what you paint "
+                                   "over (holes, specks, ragged edges) with the colors around "
+                                   "it. Fill patch gives a whole patch the color. Ctrl+click "
+                                   "picks the color under the mouse; clicking a color in the "
+                                   "Palette tab chooses it too. Only the figure is painted; "
+                                   "the outline is set in the Mask tab. Each stroke can be "
+                                   "undone.")))
         lay.addWidget(head)
         self.spins, self.mm_labels, self.buttons = {}, {}, {}
         for key, title, text, default in TOOLS:
@@ -85,7 +142,35 @@ class CleanupPanel(QWidget):
         self.mm_per_px = mm_per_px
         self._update_mm()
 
+    def paint_tool(self) -> str:
+        return PAINT_TOOLS[self.paint_tools.checkedId()][0]
+
+    def set_paint_tool(self, key: str) -> None:
+        """Check a paint tool without emitting paintToolChanged."""
+        i = [k for k, _ in PAINT_TOOLS].index(key)
+        self.paint_tools.button(i).setChecked(True)
+
+    def paint_index(self) -> int | None:
+        """Palette index of the paint color."""
+        return self.paint_color.currentData()
+
+    def set_paint_index(self, index: int) -> None:
+        i = self.paint_color.findData(index)
+        if i >= 0:
+            self.paint_color.setCurrentIndex(i)
+
     def set_palette(self, palette) -> None:
+        # The paint color follows its RGB value, since editing can renumber the palette.
+        old = self._palette[self.paint_index()] if (
+            self.paint_index() is not None and self.paint_index() < len(self._palette)) else None
+        self._palette = tuple(palette)
+        self.paint_color.blockSignals(True)
+        self.paint_color.clear()
+        for i, c in enumerate(palette):
+            self.paint_color.addItem(color_icon(c), f"{i + 1}: {hex_color(c)}", i)
+        if old is not None and tuple(old) in [tuple(c) for c in palette]:
+            self.paint_color.setCurrentIndex([tuple(c) for c in palette].index(tuple(old)))
+        self.paint_color.blockSignals(False)
         current = self.target.currentData()
         self.target.blockSignals(True)
         self.target.clear()
@@ -102,7 +187,9 @@ class CleanupPanel(QWidget):
         if idx >= 0:
             self.target.setCurrentIndex(idx)
 
-    def _update_mm(self):
+    def _update_mm(self, *_):
+        self.paint_brush_mm.setText(
+            f"≈ {self.paint_brush.value() * self.mm_per_px:.2f} mm" if self.mm_per_px else "")
         for key, spin in self.spins.items():
             text = f"≈ {spin.value() * self.mm_per_px:.2f} mm" if self.mm_per_px else ""
             self.mm_labels[key].setText(text)

@@ -7,7 +7,11 @@ Turn an image into a laser-cut paint-by-numbers piece: the outline of the figure
    - **Wand**: click to remove or add an area of similar color, such as background enclosed between spokes. Hold Ctrl or Shift while clicking to do the opposite.
    - **Keep largest piece**, **Fill holes**, **Remove thin parts** (parts too fragile to cut) and **Fill notches**.
 2. **Colors**: reduce the figure's colors with k-means, a fixed palette, median cut or octree. The background is not counted.
-3. **Clean up**: remove patches too small for a number, remove small patches, open, close, or smooth. Right-click a patch to paint it as another color or to exclude it.
+3. **Clean up**: remove patches too small for a number, remove small patches, open, close, or smooth. Right-click a patch to paint it as another color or to exclude it. **Paint by hand** fixes what is left:
+   - **Brush**: paint the chosen color.
+   - **Fix brush**: paint over a hole, speck or ragged edge, and it is filled with the colors around it.
+   - **Fill patch**: click a patch to give it the chosen color.
+   - Ctrl+click picks the color under the mouse; clicking a color in the Palette tab chooses it too. Only the figure is painted (the outline is the mask's job), and every stroke can be undone.
 4. **Upscale** (in the Size & export tab): resample the working image by a factor, to work on a finer grid with the same base image. **Pixel blocks** turns every pixel into an n × n block. Bilinear, bicubic and Lanczos interpolate the image instead, and the mask and color borders are smoothed rather than blocky. Re-apply the colors afterwards to use the smoother image. Resampling is a history step, so it can be undone. Sizes in px (brush, cleanup) then mean less mm; the mm hints next to them update.
 5. **Size & export**: set the figure size (the size of the figure itself, not of the whole image, so background around it does not count), its rotation on the sheet (**Fit to sheet** makes it as big as the sheet allows, and with **Rotate to fit bigger** it tries every angle), the sheet size, the margin and the range of number heights. Numbers are as big as fits in their region. Numbers that don't fit at the smallest height are shown in red.
 

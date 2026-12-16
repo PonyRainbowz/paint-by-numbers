@@ -137,7 +137,10 @@ class ImageCanvas(QGraphicsView):
     def mousePressEvent(self, e):
         self._press = e.position().toPoint()
         self._panned = False
-        if self.tool == BRUSH and e.button() == Qt.MouseButton.LeftButton and self._shape:
+        held = e.modifiers() & (Qt.KeyboardModifier.ControlModifier
+                                | Qt.KeyboardModifier.ShiftModifier)
+        if (self.tool == BRUSH and e.button() == Qt.MouseButton.LeftButton and self._shape
+                and not held):  # Ctrl/Shift+click with a brush is a click, not a stroke
             p = self.mapToScene(self._press)
             self._stroke = [(p.y(), p.x())]
             self._draw_stroke()
