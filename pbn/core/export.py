@@ -8,6 +8,7 @@ import numpy as np
 
 from .fit import rotation_matrix
 from .model import DocumentState, Settings, hex_color
+from .regions import patch_counts
 from .vectorize import Drawing, build_drawing, mirror_drawing, mirror_labels
 
 CUT_COLOR = "#ff0000"       # cut through: the outline of the figure
@@ -23,6 +24,7 @@ class ExportOptions:
     previews: bool = True
     mirror: str = ""            # "", "horizontal" (left-right) or "vertical" (top-bottom)
     also_unmirrored: bool = False  # with mirror: also write the normal files
+    pdf_key: bool = True        # A4 color key PDF to print
 
 
 @dataclass
@@ -158,10 +160,14 @@ def export(state: DocumentState, settings: Settings, out_dir: str, name: str,
     os.makedirs(out_dir, exist_ok=True)
     drawing = drawing or build_drawing(state.labels, settings)
     labels = np.asarray(state.labels)
-    if not options.mirror:
-        return _export_set(state, settings, out_dir, name, options, drawing, labels)
-    h, v = options.mirror == "horizontal", options.mirror == "vertical"
     written: list[str] = []
+    if options.pdf_key:
+        p = os.path.join(out_dir, f"{name}_colors.pdf")
+        write_color_key(p, state, drawing, settings, name)
+        written.append(p)
+    if not options.mirror:
+        return written + _export_set(state, settings, out_dir, name, options, drawing, labels)
+    h, v = options.mirror == "horizontal", options.mirror == "vertical"
     if options.also_unmirrored:
         written += _export_set(state, settings, out_dir, name, options, drawing, labels)
     written += _export_set(state, settings, out_dir, name + "_mirrored", options,
@@ -169,6 +175,25 @@ def export(state: DocumentState, settings: Settings, out_dir: str, name: str,
                            note=f"Mirrored {'left-right' if h else 'top-bottom'}; "
                                 "numbers are not mirrored.")
     return written
+
+
+def color_stats(state: DocumentState, mm_per_px: float):
+    """(patches, area in cm²) per palette color."""
+    labels = np.asarray(state.labels)
+    n = len(state.palette)
+    counts = np.bincount(labels.ravel(), minlength=256)[:n]
+    return patch_counts(labels, n), counts * mm_per_px ** 2 / 100
+
+
+def write_color_key(path: str, state: DocumentState, drawing: Drawing, settings: Settings,
+                    title: str = "") -> None:
+    """The A4 color key PDF for printing."""
+    from .color_key_pdf import write_color_key_pdf
+
+    patches, areas = color_stats(state, drawing.mm_per_px)
+    fw, fh = drawing.figure_size
+    info = [f"Figure {fw / 10:.1f} x {fh / 10:.1f} cm, total area {areas.sum():.0f} cm\u00b2"]
+    write_color_key_pdf(path, state.palette, patches, areas, title, info)
 
 
 def _export_set(state: DocumentState, settings: Settings, out_dir: str, name: str,
@@ -201,8 +226,7 @@ def _export_set(state: DocumentState, settings: Settings, out_dir: str, name: st
         Image.fromarray(render_legend(state.palette)).save(p)
         written.append(p)
 
-    counts = np.bincount(np.asarray(state.labels).ravel(), minlength=256)
-    mm2 = drawing.mm_per_px ** 2
+    patches, areas = color_stats(state, drawing.mm_per_px)
     fw, fh = drawing.figure_size
     summary = [
         "Paint by numbers" + (f"  ({note})" if note else ""),
@@ -212,16 +236,17 @@ def _export_set(state: DocumentState, settings: Settings, out_dir: str, name: st
            if pl.angle else "")
         + f" at ({_fmt(pl.x)}, {_fmt(pl.y)}) mm on the sheet"
         + ("" if pl.fits else "  WARNING: does not fit the sheet with the margin"),
+        f"{int(patches.sum())} patches to paint in {len(state.palette)} colors",
         f"{len(drawing.outline)} cut path(s), {len(drawing.lines)} engraved line(s), "
         f"{len(drawing.numbers)} number(s)"
         + (f", {drawing.misfits} too big for their region" if drawing.misfits else ""),
         f"Colors: {CUT_COLOR} cut, {LINES_COLOR} engrave lines, {NUMBERS_COLOR} engrave numbers"
         + (f", {SHEET_COLOR} sheet outline (do not output)" if settings.sheet_outline else ""),
         "",
-        "Colors (number, hex, area):",
+        "Colors (number, hex, patches, area):",
     ]
     for i, c in enumerate(state.palette):
-        summary.append(f"{i + 1:3d}  {hex_color(c)}  {counts[i] * mm2 / 100:.0f} cm²")
+        summary.append(f"{i + 1:3d}  {hex_color(c)}  {patches[i]:4d} patches  {areas[i]:.0f} cm²")
     p = os.path.join(out_dir, f"{name}_colors.txt")
     with open(p, "w", encoding="utf-8") as f:
         f.write("\n".join(summary) + "\n")

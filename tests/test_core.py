@@ -206,3 +206,29 @@ def test_remove_unnumberable_leaves_no_red_numbers():
     # Every patch too small: no crash, one patch is kept to fill from.
     tiny = remove_unnumberable(labels, 0.05, 5)
     assert ((tiny == EXCLUDED) == ~m).all()
+
+
+def test_patch_counts():
+    from pbn.core.regions import patch_counts
+
+    labels = two_colors()
+    labels[10:14, 10:14] = 1          # an island of color 2 inside color 1
+    assert list(patch_counts(labels, 2)) == [1, 2]
+    assert list(patch_counts(labels, 3)) == [1, 2, 0]
+
+
+def test_color_key_pdf(tmp_path):
+    labels = two_colors()
+    st = DocumentState(mask=labels != EXCLUDED, labels=labels, palette=((255, 0, 0), (0, 0, 255)))
+    files = export(st, Settings(width_mm=60), str(tmp_path), "t", ExportOptions(previews=False))
+    assert "t_colors.pdf" in {os.path.basename(p) for p in files}
+    pdf = (tmp_path / "t_colors.pdf").read_bytes()
+    assert pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF")
+    assert b"/MediaBox [0 0 595.28 841.89]" in pdf and b"1 0 0 rg" in pdf  # A4, red swatch
+    assert "2 patches to paint" in (tmp_path / "t_colors.txt").read_text(encoding="utf-8")
+
+    # Many colors flow onto more pages.
+    from pbn.core.color_key_pdf import write_color_key_pdf
+
+    write_color_key_pdf(str(tmp_path / "many.pdf"), [(i, i, i) for i in range(40)], [1] * 40)
+    assert b"/Count 2" in (tmp_path / "many.pdf").read_bytes()

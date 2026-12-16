@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QLabel, QLis
 
 from ..core import cleanup, quantize, render, resample
 from ..core import mask as masks
-from ..core.export import export, placement
+from ..core.export import export, placement, write_color_key
 from ..core.fit import figure_box, figure_hull
 from ..core.history import History
 from ..core.model import EXCLUDED, DocumentState, Settings, hex_color
@@ -121,6 +121,9 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self.status = QLabel()
         self.statusBar().addPermanentWidget(self.status)
+        self.patch_count = QLabel()  # always visible: patches to paint
+        self.patch_count.setStyleSheet("font-weight: bold; padding: 0 8px;")
+        self.statusBar().addPermanentWidget(self.patch_count)
         self._brush_changed(self.mask_panel.brush.value())
         self._refresh()
 
@@ -157,6 +160,7 @@ class MainWindow(QMainWindow):
         act("Save project as…", lambda: self.save_project(ask=True), "Ctrl+Shift+S", m)
         m.addSeparator()
         self.export_action = act("Export…", self.export, "Ctrl+E", m)
+        self.key_pdf_action = act("Save color key PDF (A4)…", self.save_color_key, "Ctrl+P", m)
         m.addSeparator()
         act("Quit", self.close, QKeySequence.StandardKey.Quit, m)
 
@@ -234,6 +238,8 @@ class MainWindow(QMainWindow):
         s = self.state
         has_labels = s is not None and s.labels is not None and len(s.palette) > 0
         self.palette_panel.set_state(s.labels if has_labels else None, s.palette if s else ())
+        self.patch_count.setText(self.palette_panel.total.text().replace("<b>", "").replace(
+            "</b>", "") if has_labels else "")
         self.cleanup_panel.set_palette(s.palette if s else ())
         self.cleanup_panel.set_scale(self.mm_per_px())
         self.mask_panel.set_scale(self.mm_per_px())
@@ -248,6 +254,7 @@ class MainWindow(QMainWindow):
         self.undo_action.setEnabled(self.history.can_undo())
         self.redo_action.setEnabled(self.history.can_redo())
         self.export_action.setEnabled(has_labels)
+        self.key_pdf_action.setEnabled(has_labels)
         self.size_panel.export_button.setEnabled(has_labels)
         f = self.figure()
         if f is None:
@@ -486,6 +493,29 @@ class MainWindow(QMainWindow):
 
         self._run("Exporting", export, done, self.state, self.settings, out_dir, name, options,
                   self.drawing())
+
+    def save_color_key(self):
+        """Save the A4 color key PDF on its own, to print."""
+        if not self._has_labels():
+            return
+        src = self.project_path or self.source_path or os.path.expanduser("~/paint_by_numbers")
+        stem = os.path.splitext(os.path.basename(src))[0]
+        base = os.path.join(QSettings().value("export_dir", "") or os.path.dirname(src),
+                            stem + "_colors.pdf")
+        path, _ = QFileDialog.getSaveFileName(self, "Save color key", base, "PDF (*.pdf)")
+        if not path:
+            return
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        s, settings, d0 = self.state, self.settings, self.drawing()
+
+        def work():
+            d = d0 or build_drawing(np.asarray(s.labels), settings)
+            write_color_key(path, s, d, settings, stem)
+            return path
+
+        self._run("Writing color key", work,
+                  lambda p: self.statusBar().showMessage(f"Saved {p}", 6000))
 
     def _resample(self, factor: float, method: str):
         s = self.state

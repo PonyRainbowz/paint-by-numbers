@@ -32,6 +32,8 @@ class ExportDialog(QDialog):
         self.dxf.setChecked(True)
         self.png = QCheckBox("Preview PNGs and color key")
         self.png.setChecked(True)
+        self.pdf = QCheckBox("Color key to print (A4 PDF)")
+        self.pdf.setChecked(True)
         self.mirror = QComboBox()
         self.mirror.addItem("No", "")
         self.mirror.addItem("Left-right", "horizontal")
@@ -43,7 +45,7 @@ class ExportDialog(QDialog):
         form = QFormLayout()
         form.addRow("Folder", dir_row)
         form.addRow("File name", self.name)
-        for w in (self.svg, self.dxf, self.png):
+        for w in (self.svg, self.dxf, self.png, self.pdf):
             form.addRow("", w)
         form.addRow("Mirror", self.mirror)
         form.addRow("", self.also_unmirrored)
@@ -55,7 +57,8 @@ class ExportDialog(QDialog):
         lay.addLayout(form)
         lay.addWidget(hint("All paths are hairlines at real size in mm. Red: cut. Blue: engrave "
                            "lines. Black: engrave numbers. Green: sheet outline, don't output. "
-                           "A _colors.txt lists the numbers with their colors. Mirrored files "
+                           "A _colors.txt lists the numbers with their colors, and _colors.pdf is an A4 "
+                           "color key with swatches and patch counts to print. Mirrored files "
                            "get a _mirrored suffix; their numbers stay readable, so don't "
                            "flip them in the laser software."))
         lay.addWidget(buttons)
@@ -72,7 +75,7 @@ class ExportDialog(QDialog):
 
     def options(self) -> ExportOptions:
         return ExportOptions(svg=self.svg.isChecked(), dxf=self.dxf.isChecked(),
-                             previews=self.png.isChecked(), mirror=self.mirror.currentData(),
+                             previews=self.png.isChecked(), pdf_key=self.pdf.isChecked(), mirror=self.mirror.currentData(),
                              also_unmirrored=self.also_unmirrored.isChecked())
 
 

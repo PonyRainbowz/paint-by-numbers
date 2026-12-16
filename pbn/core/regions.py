@@ -21,3 +21,12 @@ def label_regions(labels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         offset += n
     color = np.concatenate(colors) if colors else np.zeros(0, dtype=np.int32)
     return region_map, color
+
+
+def patch_counts(labels: np.ndarray, n_colors: int) -> np.ndarray:
+    """Number of patches (4-connected regions, one number each) per palette color."""
+    from .model import EXCLUDED
+
+    _, color = label_regions(np.asarray(labels))
+    color = color[color != EXCLUDED]
+    return np.bincount(color, minlength=n_colors)[:n_colors]
