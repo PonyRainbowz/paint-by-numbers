@@ -21,8 +21,12 @@ class Settings:
     sheet_w_mm: float = 640.0
     sheet_h_mm: float = 1220.0
     margin_mm: float = 10.0          # keep this far from the sheet edge
-    simplify_mm: float = 0.3         # Douglas-Peucker tolerance for all paths
-    smooth: bool = True              # Chaikin-smooth all paths
+    simplify_mm: float = 0.2         # how far the laser paths may stray from the traced lines
+    smooth: bool = True              # smooth the pixel steps out of all paths
+    smooth_px: float = 1.5           # smoothing strength (blur radius along the line), px
+    curves: bool = True              # laser files: fit Bézier curves to the smoothed paths
+    join_lines: bool = True          # laser files: join engraved lines into long strokes
+    dxf_curves: str = "spline"       # DXF curves as "spline" entities or flattened "polyline"
     min_font_mm: float = 5.0         # number height range; numbers shrink to fit small regions
     max_font_mm: float = 18.0
     engrave_outline: bool = False    # also engrave the outline (besides cutting it)

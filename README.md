@@ -13,6 +13,8 @@ Turn an image into a laser-cut paint-by-numbers piece: the outline of the figure
 
 Views (keys 1 to 4): Original + mask, Reduced colors, Paint by numbers, Painted preview. Click a color in the Palette tab, or a patch on the canvas, to highlight that color. The Palette tab counts the patches (areas to paint, one number each) per color and in total. Every step goes into the history (Ctrl+Z / Ctrl+Shift+Z). Projects save as `.pbn`.
 
+Mouse: the wheel zooms; drag with the middle or right button to pan (with any tool), or with the left button in the Pan tool. A right click without dragging opens the patch menu. The wheel never changes a setting in the side panels; it scrolls the panel instead. **View > Display settings** sets the transparency background and the mask color.
+
 ## Export
 
 - `name.svg` and `name.dxf`, at real size in mm, with the figure rotated by the set angle and centered on the sheet. Everything is hairlines:
@@ -20,6 +22,12 @@ Views (keys 1 to 4): Original + mask, Reduced colors, Paint by numbers, Painted 
   - blue `#0000ff` / layer `ENGRAVE_LINES`: the lines between colors. Shared borders are a single line, so nothing is engraved twice.
   - black `#000000` / layer `ENGRAVE_NUMBERS`: the numbers, in a single-stroke font, so they can be engraved as lines
   - green `#00c000` / layer `SHEET`: the sheet outline. It is only a reference, so set it to not output (it can be turned off).
+
+  The paths are made for a laser that should keep moving (Paths section of the Size & export tab):
+  - **Smoothing** blurs each traced line along its length, so the pixel steps disappear. The points where three colors meet stay put. For upscaled pixel blocks, set it to about the block size.
+  - **Curves**: each line is written as a few cubic Bézier curves (SVG `C`, DXF `SPLINE`) within the **path tolerance**, instead of many short straight pieces. Where an engraved line meets the outline, the cut passes exactly through that point. **DXF curves as Polylines** writes short straight pieces instead, for software that can't read splines.
+  - **Long strokes**: engraved lines that meet are joined into one stroke, continuing into the straightest line, without drawing anything twice.
+  - **Order**: each stroke starts near where the last one ended. The `_colors.txt` reports the paths, points and travel.
 - `name_numbers.png`, `name_painted.png`: previews.
 - `name_colors.png`, `name_colors.txt`: the color key, with the number of patches and the area per color.
 - `name_colors.pdf`: the color key on A4 to print: a swatch, number, hex and RGB code, patch count, area and a check box per color. **File > Save color key PDF** (Ctrl+P) saves it on its own.
@@ -36,5 +44,5 @@ Tests: `.venv/bin/pytest`
 
 ## Layout
 
-- `pbn/core/`: the processing code, with no Qt dependency: mask, quantize, cleanup, vectorize (boundary tracing, number placement, stroke font), render, export, history, project I/O.
+- `pbn/core/`: the processing code, with no Qt dependency: mask, quantize, cleanup, vectorize (boundary tracing, smoothing, number placement, stroke font), curves (Bézier fitting), toolpath (joining and ordering the laser paths), render, export, history, project I/O.
 - `pbn/gui/`: the PySide6 interface.

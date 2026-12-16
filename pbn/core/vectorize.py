@@ -209,38 +209,50 @@ def boundary_chains(labels: np.ndarray) -> list[tuple[np.ndarray, bool]]:
 
 # ---------------------------------------------------------------- smoothing
 
-def _densify(points: np.ndarray, max_len: float) -> np.ndarray:
-    seg = np.diff(points, axis=0)
-    n = np.maximum(1, np.ceil(np.linalg.norm(seg, axis=1) / max_len)).astype(int)
-    out = [points[i] + seg[i] * (np.arange(k)[:, None] / k) for i, k in enumerate(n)]
-    out.append(points[-1:])
-    return np.concatenate(out)
+def _resample(points: np.ndarray, step: float) -> np.ndarray:
+    """Points evenly spaced along the polyline, about `step` apart; ends kept."""
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))])
+    n = max(2, int(np.ceil(s[-1] / step)) + 1)
+    t = np.linspace(0.0, s[-1], n)
+    return np.column_stack([np.interp(t, s, points[:, 0]), np.interp(t, s, points[:, 1])])
 
 
-def _chaikin(points: np.ndarray, closed: bool, iterations: int = 2) -> np.ndarray:
-    """Corner cutting; open lines keep their end points."""
-    for _ in range(iterations):
-        if closed:
-            p = points[:-1]
-            nxt = np.roll(p, -1, axis=0)
-            mid = np.empty((2 * len(p), 2))
-            mid[0::2], mid[1::2] = 0.75 * p + 0.25 * nxt, 0.25 * p + 0.75 * nxt
-            points = np.vstack([mid, mid[:1]])
-        else:
-            a, b = points[:-1], points[1:]
-            mid = np.empty((2 * len(a), 2))
-            mid[0::2], mid[1::2] = 0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b
-            points = np.vstack([points[:1], mid, points[-1:]])
-    return points
+def gaussian_smooth(points: np.ndarray, sigma: float) -> np.ndarray:
+    """Blur a pixel-edge polyline along its length, removing the pixel steps.
 
-
-def smooth_path(points: np.ndarray, tol_px: float, smooth: bool) -> np.ndarray:
+    Open lines keep their end points exactly (they are junctions shared with
+    other lines); closed loops are blurred all the way round. Returns points
+    about 1 unit (px) apart.
+    """
+    points = np.asarray(points, dtype=np.float64)
     closed = len(points) > 3 and np.allclose(points[0], points[-1])
+    r = _resample(points, 0.5)
+    if len(r) < 3 or sigma <= 0:
+        return points
+    step = np.hypot(*(r[1] - r[0]))
+    sg = sigma / max(step, 1e-9)
+    if closed:
+        out = ndimage.gaussian_filter1d(r[:-1], sg, axis=0, mode="wrap")
+        out = np.vstack([out, out[:1]])
+    else:
+        # Point-reflect past the ends so they stay put and the line runs straight into them.
+        k = min(int(4 * sg) + 1, len(r) - 1)
+        pad = np.vstack([2 * r[0] - r[k:0:-1], r, 2 * r[-1] - r[-2:-k - 2:-1]])
+        out = ndimage.gaussian_filter1d(pad, sg, axis=0, mode="nearest")[k:-k]
+        out[0], out[-1] = r[0], r[-1]
+    keep = np.arange(0, len(out), 2)
+    if keep[-1] != len(out) - 1:
+        keep = np.append(keep, len(out) - 1)
+    return out[keep]
+
+
+def smooth_path(points: np.ndarray, tol_px: float, sigma_px: float) -> np.ndarray:
+    """Smoothed (sigma_px > 0) or simplified (Douglas-Peucker, tol_px) path."""
+    if sigma_px > 0 and len(points) > 2:
+        points = gaussian_smooth(points, sigma_px)
+        return np.asarray(LineString(points).simplify(0.05, preserve_topology=False).coords)
     if len(points) > 2:
         points = np.asarray(LineString(points).simplify(tol_px, preserve_topology=False).coords)
-    if smooth and len(points) > 2:
-        points = _chaikin(_densify(points, 2.0), closed)
-        points = np.asarray(LineString(points).simplify(0.05, preserve_topology=False).coords)
     return points
 
 
@@ -331,10 +343,11 @@ def build_drawing(labels: np.ndarray, settings: Settings) -> Drawing:
     labels = np.asarray(labels)
     x0, y0, x1, y1 = figure_box(labels != EXCLUDED)
     mm = settings.mm_per_px(x1 - x0)
-    tol_px = max(0.8 if settings.smooth else 0.0, settings.simplify_mm / mm)
+    tol_px = settings.simplify_mm / mm
+    sigma = settings.smooth_px if settings.smooth else 0.0
     outline, lines = [], []
     for pts, is_outline in boundary_chains(labels):
-        (outline if is_outline else lines).append(smooth_path(pts, tol_px, settings.smooth) * mm)
+        (outline if is_outline else lines).append(smooth_path(pts, tol_px, sigma) * mm)
 
     # Join outline pieces (split where inner lines meet the edge) into closed paths.
     if outline:

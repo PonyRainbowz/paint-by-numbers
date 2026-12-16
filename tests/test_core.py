@@ -232,3 +232,71 @@ def test_color_key_pdf(tmp_path):
 
     write_color_key_pdf(str(tmp_path / "many.pdf"), [(i, i, i) for i in range(40)], [1] * 40)
     assert b"/Count 2" in (tmp_path / "many.pdf").read_bytes()
+
+
+def test_bezier_fit_stays_within_tolerance_and_keeps_points():
+    from shapely.geometry import LineString, Point
+
+    from pbn.core.curves import fit_beziers, flatten, is_closed
+
+    t = np.linspace(0, 2 * np.pi, 400)
+    wave = np.column_stack([t * 20, 10 * np.sin(t)])
+    path = fit_beziers(wave, 0.1, keep=[123])
+    assert 1 < len(path) < 40
+    curve = LineString(flatten(path, 0.002))
+    assert max(curve.distance(Point(p)) for p in wave) < 0.11
+    assert np.allclose(path[0][0], wave[0]) and np.allclose(path[-1][-1], wave[-1])
+    assert any(np.allclose(seg[0], wave[123]) for seg in path)  # kept point is a curve end
+    # Smooth through the kept point: the handles on both sides line up.
+    i = next(k for k, seg in enumerate(path) if np.allclose(seg[0], wave[123]))
+    a, b = path[i - 1][3] - path[i - 1][2], path[i][1] - path[i][0]
+    assert np.isclose(a @ b / np.linalg.norm(a) / np.linalg.norm(b), 1.0)
+
+    circle = np.column_stack([np.cos(t), np.sin(t)]) * 30
+    circle[-1] = circle[0]
+    loop = fit_beziers(circle, 0.05)
+    assert is_closed(loop) and len(loop) <= 12
+    square = np.array([[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]], float)
+    sq = fit_beziers(square, 0.05)
+    assert sorted(tuple(seg[0]) for seg in sq) == sorted(map(tuple, square[:4]))  # corners kept
+
+
+def test_join_strokes_uses_every_line_once():
+    from pbn.core.curves import polyline_path
+    from pbn.core.toolpath import join_strokes, order_paths
+
+    # A plus sign (4 lines meeting in the middle) and a separate line.
+    c = (5.0, 5.0)
+    lines = [polyline_path([c, end]) for end in ((0, 5), (10, 5), (5, 0), (5, 10))]
+    lines.append(polyline_path([(20, 0), (20, 10)]))
+    strokes = join_strokes(lines)
+    assert len(strokes) == 3  # straight through the middle twice, and the separate line
+    assert sum(len(s) for s in strokes) == 5
+    for s in strokes:  # each stroke is continuous
+        for a, b in zip(s[:-1], s[1:]):
+            assert np.allclose(a[-1], b[0])
+    ordered, _ = order_paths(strokes, start=(20, 11))
+    assert np.allclose(ordered[0][0][0], (20, 10))  # nearest end first, reversed
+
+
+def test_laser_files_have_curves():
+    import ezdxf
+
+    from pbn.core.export import write_dxf, write_svg
+    from pbn.core.vectorize import build_drawing
+
+    yy, xx = np.mgrid[:80, :80]
+    labels = np.where((yy - 40) ** 2 + (xx - 40) ** 2 < 35 ** 2, 0, EXCLUDED).astype(np.uint8)
+    labels[(yy - 40) ** 2 + (xx - 40) ** 2 < 15 ** 2] = 1
+    d = build_drawing(labels, Settings(width_mm=100))
+    import tempfile, os
+    with tempfile.TemporaryDirectory() as tmp:
+        write_svg(os.path.join(tmp, "a.svg"), d, Settings(width_mm=100))
+        svg = open(os.path.join(tmp, "a.svg")).read()
+        assert " C " in svg
+        write_dxf(os.path.join(tmp, "a.dxf"), d, Settings(width_mm=100))
+        types = {(e.dxftype(), e.dxf.layer) for e in ezdxf.readfile(os.path.join(tmp, "a.dxf")).modelspace()}
+        assert ("SPLINE", "CUT") in types and ("SPLINE", "ENGRAVE_LINES") in types
+        write_dxf(os.path.join(tmp, "b.dxf"), d, Settings(width_mm=100, dxf_curves="polyline"))
+        types = {e.dxftype() for e in ezdxf.readfile(os.path.join(tmp, "b.dxf")).modelspace()}
+        assert "SPLINE" not in types

@@ -48,7 +48,7 @@ APP = "Paint by numbers"
 
 
 def _drawing_key(state: DocumentState, s: Settings):
-    return (id(state.labels), s.width_mm, s.simplify_mm, s.smooth, s.min_font_mm, s.max_font_mm)
+    return (id(state.labels), s.width_mm, s.simplify_mm, s.smooth, s.smooth_px, s.min_font_mm, s.max_font_mm)
 
 
 class MainWindow(QMainWindow):

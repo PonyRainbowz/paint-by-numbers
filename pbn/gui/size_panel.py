@@ -59,16 +59,29 @@ class SizePanel(QWidget):
         num_box = QWidget()
         num_box.setLayout(form)
 
-        self.simplify = mm_spin(settings.simplify_mm, 0.0, 5, 0.05, 2)
-        self.smooth = QCheckBox("Smooth paths")
+        self.simplify = mm_spin(settings.simplify_mm, 0.01, 5, 0.05, 2)
+        self.smooth = QCheckBox("Smooth out the pixel steps")
         self.smooth.setChecked(settings.smooth)
+        self.smooth_px = mm_spin(settings.smooth_px, 0.2, 20, 0.25, 2, " px")
+        self.curves = QCheckBox("Curves in the laser files")
+        self.curves.setChecked(settings.curves)
+        self.join_lines = QCheckBox("Join engraved lines into long strokes")
+        self.join_lines.setChecked(settings.join_lines)
+        self.dxf_curves = QComboBox()
+        self.dxf_curves.addItem("Splines", "spline")
+        self.dxf_curves.addItem("Polylines (short straight pieces)", "polyline")
+        self.dxf_curves.setCurrentIndex(max(0, self.dxf_curves.findData(settings.dxf_curves)))
         self.engrave_outline = QCheckBox("Also engrave the outline")
         self.engrave_outline.setChecked(settings.engrave_outline)
         self.sheet_outline = QCheckBox("Include sheet outline (green, reference only)")
         self.sheet_outline.setChecked(settings.sheet_outline)
         form = QFormLayout()
-        form.addRow("Simplify paths", self.simplify)
         form.addRow("", self.smooth)
+        form.addRow("Smoothing", self.smooth_px)
+        form.addRow("Path tolerance", self.simplify)
+        form.addRow("", self.curves)
+        form.addRow("DXF curves as", self.dxf_curves)
+        form.addRow("", self.join_lines)
         form.addRow("", self.engrave_outline)
         form.addRow("", self.sheet_outline)
         cut_box = QWidget()
@@ -117,7 +130,12 @@ class SizePanel(QWidget):
                                    "in the previews: merge or remove those small patches.")))
         lay.addWidget(section("Paths", cut_box,
                               hint("Red: cut the outline. Blue: engrave the lines between "
-                                   "colors. Black: engrave the numbers.")))
+                                   "colors. Black: engrave the numbers."),
+                              hint("Smoothing blurs each line along its length, so the pixel "
+                                   "steps disappear; raise it for upscaled pixel blocks (about "
+                                   "the block size). Path tolerance is how far the laser paths "
+                                   "may stray from the smoothed lines. Curves and long strokes "
+                                   "let the laser move without stopping at every point.")))
         lay.addWidget(section("Working resolution", res_box,
                               hint("Images are scaled down to this longest side when opened.")))
         lay.addWidget(section("Upscale", resample_box,
@@ -134,10 +152,15 @@ class SizePanel(QWidget):
         self.width.valueChanged.connect(self._from_width)
         self.height.valueChanged.connect(self._from_height)
         for w in (self.sheet_w, self.sheet_h, self.margin, self.min_font, self.max_font,
-                  self.simplify, self.max_px, self.rotation):
+                  self.simplify, self.max_px, self.rotation, self.smooth_px):
             w.valueChanged.connect(self._emit)
-        for w in (self.smooth, self.engrave_outline, self.sheet_outline, self.fit_rotate):
+        for w in (self.smooth, self.engrave_outline, self.sheet_outline, self.fit_rotate,
+                  self.curves, self.join_lines):
             w.toggled.connect(self._emit)
+        self.dxf_curves.currentIndexChanged.connect(self._emit)
+        self.smooth.toggled.connect(self._update_path_widgets)
+        self.curves.toggled.connect(self._update_path_widgets)
+        self._update_path_widgets()
         self.factor.valueChanged.connect(self._emit)
         self.method.currentIndexChanged.connect(self._emit)
         self.set_figure(None, None)
@@ -156,7 +179,7 @@ class SizePanel(QWidget):
         widgets = (self.width, self.height, self.rotation, self.fit_rotate, self.sheet_w, self.sheet_h, self.margin,
                    self.min_font, self.max_font, self.simplify, self.smooth,
                    self.engrave_outline, self.sheet_outline, self.max_px, self.factor,
-                   self.method)
+                   self.method, self.smooth_px, self.curves, self.join_lines, self.dxf_curves)
         for w in widgets:
             w.blockSignals(True)
         self.width.setValue(settings.width_mm)
@@ -169,6 +192,10 @@ class SizePanel(QWidget):
         self.max_font.setValue(settings.max_font_mm)
         self.simplify.setValue(settings.simplify_mm)
         self.smooth.setChecked(settings.smooth)
+        self.smooth_px.setValue(settings.smooth_px)
+        self.curves.setChecked(settings.curves)
+        self.join_lines.setChecked(settings.join_lines)
+        self.dxf_curves.setCurrentIndex(max(0, self.dxf_curves.findData(settings.dxf_curves)))
         self.engrave_outline.setChecked(settings.engrave_outline)
         self.sheet_outline.setChecked(settings.sheet_outline)
         self.max_px.setValue(settings.max_working_px)
@@ -176,6 +203,7 @@ class SizePanel(QWidget):
         self.method.setCurrentIndex(max(0, self.method.findData(settings.resample_method)))
         for w in widgets:
             w.blockSignals(False)
+        self._update_path_widgets()
         self._sync_height()
         self._update_info()
 
@@ -186,11 +214,19 @@ class SizePanel(QWidget):
             sheet_h_mm=self.sheet_h.value(), margin_mm=self.margin.value(),
             min_font_mm=self.min_font.value(), max_font_mm=self.max_font.value(),
             simplify_mm=self.simplify.value(), smooth=self.smooth.isChecked(),
+            smooth_px=self.smooth_px.value(), curves=self.curves.isChecked(),
+            join_lines=self.join_lines.isChecked(), dxf_curves=self.dxf_curves.currentData(),
             engrave_outline=self.engrave_outline.isChecked(),
             sheet_outline=self.sheet_outline.isChecked(), max_working_px=self.max_px.value(),
             resample_factor=self.factor.value(), resample_method=self.method.currentData())
 
     # ------------------------------------------------------------ internals
+    def _update_path_widgets(self, *_):
+        smooth = self.smooth.isChecked()
+        self.smooth_px.setEnabled(smooth)
+        self.curves.setEnabled(smooth)  # curves need smoothed lines; pixel steps stay straight
+        self.dxf_curves.setEnabled(smooth and self.curves.isChecked())
+
     def _ratio(self) -> float:
         h, w = self.shape if self.shape else (1, 1)
         return h / w
