@@ -33,12 +33,16 @@ class ImageCanvas(QGraphicsView):
         self._cursor_item.setVisible(False)
         self.scene().addItem(self._cursor_item)
         self.setBackgroundBrush(QColor(38, 38, 42))
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        # Zooming keeps the point under the mouse in place (see wheelEvent), done by hand:
+        # Qt's AnchorUnderMouse relies on its own mouse handling, which panning bypasses.
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         self.setMouseTracking(True)
         self._shape: tuple[int, int] | None = None
         self._press: QPoint | None = None
         self._stroke: list[tuple[float, float]] | None = None
+        self._pan_last: QPoint | None = None   # last mouse position while panning
+        self._panned = False                   # the current press moved the view
         self.tool = PAN
         self.brush_radius = 10
         self.brush_color = QColor(255, 80, 80, 140)
@@ -57,22 +61,26 @@ class ImageCanvas(QGraphicsView):
         self._item.setScale(1.0 / scale)
         self._item.setTransformationMode(Qt.TransformationMode.SmoothTransformation if scale > 1
                                          else Qt.TransformationMode.FastTransformation)
-        self.scene().setSceneRect(0, 0, new_shape[1], new_shape[0])
+        # Room around the image, so it can be panned anywhere, even when zoomed out.
+        h, w = new_shape
+        self.scene().setSceneRect(-w, -h, 3 * w, 3 * h)
         self._shape = new_shape
         if refit:
             self.fit()
 
     def fit(self) -> None:
         if self._shape:
-            self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+            h, w = self._shape
+            self.fitInView(0, 0, w, h, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _tool_cursor(self):
+        return {PAN: Qt.CursorShape.OpenHandCursor, CLICK: Qt.CursorShape.CrossCursor,
+                BRUSH: Qt.CursorShape.BlankCursor}[self.tool]
 
     def set_tool(self, tool: str) -> None:
         self.tool = tool
-        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag if tool == PAN
-                         else QGraphicsView.DragMode.NoDrag)
-        cursor = {PAN: Qt.CursorShape.OpenHandCursor, CLICK: Qt.CursorShape.CrossCursor,
-                  BRUSH: Qt.CursorShape.BlankCursor}[tool]
-        self.viewport().setCursor(cursor)
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.viewport().setCursor(self._tool_cursor())
         self._cursor_item.setVisible(False)
 
     # ------------------------------------------------------------ events
@@ -94,7 +102,13 @@ class ImageCanvas(QGraphicsView):
         current = self.transform().m11()
         if not (0.02 < current * factor < 64):
             return
+        pos = e.position()
+        anchor = self.mapToScene(pos.toPoint())
         self.scale(factor, factor)
+        # Scroll so the scene point that was under the mouse is under it again.
+        moved = self.mapFromScene(anchor) - pos.toPoint()
+        self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() + moved.x())
+        self.verticalScrollBar().setValue(self.verticalScrollBar().value() + moved.y())
 
     def _draw_stroke(self):
         path = QPainterPath()
@@ -115,16 +129,22 @@ class ImageCanvas(QGraphicsView):
         self._cursor_item.setRect(p.x() - r, p.y() - r, 2 * r, 2 * r)
         self._cursor_item.setVisible(self.tool == BRUSH)
 
+    def _pans(self, button) -> bool:
+        """Dragging with this button pans: middle and right always, left with the pan tool."""
+        return (button in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton)
+                or (button == Qt.MouseButton.LeftButton and self.tool == PAN))
+
     def mousePressEvent(self, e):
         self._press = e.position().toPoint()
+        self._panned = False
         if self.tool == BRUSH and e.button() == Qt.MouseButton.LeftButton and self._shape:
             p = self.mapToScene(self._press)
             self._stroke = [(p.y(), p.x())]
             self._draw_stroke()
             return
-        if self.tool != PAN and e.button() == Qt.MouseButton.MiddleButton:
-            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        super().mousePressEvent(e)
+        if self._pans(e.button()):
+            self._pan_last = self._press
+        e.accept()
 
     def mouseReleaseEvent(self, e):
         if self._stroke is not None:
@@ -133,13 +153,13 @@ class ImageCanvas(QGraphicsView):
             self._draw_stroke()
             self.stroked.emit(pts)
             return
-        super().mouseReleaseEvent(e)
-        if self.tool != PAN:
-            self.setDragMode(QGraphicsView.DragMode.NoDrag)
-            self.viewport().setCursor(Qt.CursorShape.CrossCursor if self.tool == CLICK
-                                      else Qt.CursorShape.BlankCursor)
+        if self._pan_last is not None and not e.buttons() & (
+                Qt.MouseButton.LeftButton | Qt.MouseButton.MiddleButton
+                | Qt.MouseButton.RightButton):
+            self._pan_last = None
+            self.viewport().setCursor(self._tool_cursor())
         pos = e.position().toPoint()
-        if self._press is None or (pos - self._press).manhattanLength() > 4:
+        if self._panned or self._press is None or (pos - self._press).manhattanLength() > 4:
             return
         px = self._pixel(pos)
         if px is None:
@@ -159,8 +179,16 @@ class ImageCanvas(QGraphicsView):
             p = self.mapToScene(pos)
             self._stroke.append((p.y(), p.x()))
             self._draw_stroke()
-        else:
-            super().mouseMoveEvent(e)
+        elif self._pan_last is not None:
+            if not self._panned and (pos - self._press).manhattanLength() > 4:
+                self._panned = True
+                self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+                self._cursor_item.setVisible(False)
+            if self._panned:
+                d = pos - self._pan_last
+                self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - d.x())
+                self.verticalScrollBar().setValue(self.verticalScrollBar().value() - d.y())
+            self._pan_last = pos
         px = self._pixel(pos)
         self.hovered.emit(*(px if px else (-1, -1)))
 

@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import numpy as np
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import QColorDialog, QDoubleSpinBox, QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox,
+                               QApplication, QColorDialog, QComboBox, QDoubleSpinBox, QFrame,
+                               QLabel, QScrollBar, QVBoxLayout, QWidget)
 
 from ..core.model import RGB
 
@@ -65,3 +68,28 @@ def hint(text: str) -> QLabel:
     lab.setWordWrap(True)
     lab.setStyleSheet("color: palette(placeholder-text); font-size: 11px;")
     return lab
+
+
+class NoWheelOnInputs(QObject):
+    """App-wide event filter: the mouse wheel never changes spin boxes, dropdowns or sliders.
+
+    The wheel scrolls the panel they are in instead, so scrolling through the
+    settings can't change them by accident.
+    """
+
+    def eventFilter(self, obj, event):
+        if event.type() != QEvent.Type.Wheel or not isinstance(obj, QWidget):
+            return False
+        if isinstance(obj, QScrollBar):
+            return False
+        w = obj
+        while w is not None and not isinstance(w, (QAbstractSpinBox, QComboBox, QAbstractSlider)):
+            w = w.parentWidget()
+        if w is None:
+            return False
+        area = w.parentWidget()
+        while area is not None and not isinstance(area, QAbstractScrollArea):
+            area = area.parentWidget()
+        if area is not None:
+            QApplication.sendEvent(area.verticalScrollBar(), event)
+        return True

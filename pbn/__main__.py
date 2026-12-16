@@ -30,10 +30,13 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication
 
     from .gui.main_window import MainWindow
+    from .gui.widgets import NoWheelOnInputs
 
     app = QApplication(sys.argv)
     app.setOrganizationName("PaintByNumbers")
     app.setApplicationName("PaintByNumbers")
+    wheel_filter = NoWheelOnInputs(app)
+    app.installEventFilter(wheel_filter)
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:
