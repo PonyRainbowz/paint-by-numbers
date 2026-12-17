@@ -1,47 +1,64 @@
-# Paint by numbers
+# Patchwork
 
-Turn an image into a laser-cut paint-by-numbers piece: the outline of the figure is cut out of the sheet, and the lines between colors and the color numbers are engraved. The defaults are set for a 640 × 1220 mm sheet of plywood.
+Turn an image into a laser-cut paint-by-numbers piece: the outline of the piece (a figure, a Christmas tree, or the whole image) is cut out of the sheet, and the lines between colors and the color numbers are engraved. The defaults are set for a 640 × 1220 mm sheet of plywood.
 
-1. **Mask**: choose what is part of the figure. When an image is opened, the background connected to the image border is removed and only the largest piece is kept, which also drops a separate signature. Then:
-   - **Brush**: drag to paint parts out or back in. Use `[` and `]` to change the brush size.
-   - **Wand**: click to remove or add an area of similar color, such as background enclosed between spokes. Hold Ctrl or Shift while clicking to do the opposite.
+## Working in Patchwork
+
+The bar at the top shows the seven steps; the panel on the left belongs to the current step. A ✓ marks a step that is done. Steps that need an earlier one are greyed out until then, and **Next** at the bottom of each panel (or Ctrl+Right, or Ctrl+1 to Ctrl+7) moves on. Each step shows its own view of the image, and you can still switch views by hand (keys 1 to 4: Original + mask, Colors, Lines and numbers, Painted preview).
+
+Above the image is the tool bar with the tools of the current step only (the same buttons are in the step's panel), and under the image a line says what the mouse does with the chosen tool. Leaving a step puts the tool back to **Pan**. The tools have the same keys in every step: H pan, B brush, E eraser, M magic brush, G fill, W wand, I pick colors, and `[` / `]` change the brush size.
+
+The status bar shows what is running, whether a preview is being updated, the stage (Image, Pixels or Shapes), the size of the piece (red when it doesn't fit the sheet) and the number of patches to paint.
+
+Sizes (brushes, cleanup and mask operations) are in mm of the finished piece, with the matching number of image pixels next to them in grey, so they follow the size set in the Size step. While you mask, the Mask panel shows how big the masked part is at the current width.
+
+1. **Image**: open an image or a project. Images open at full size; a large image (longer side over 3000 px) gets a warning, because every step is slower on it. **Scale** makes the image bigger or smaller, with the mask and colors: scale a small image up so the lines come out smoother, or a big one down so it is faster. **Smooth (Lanczos)** is the default and gives smooth edges; Bicubic and Bilinear are softer variants; **Pixel blocks** keeps every pixel as a hard n × n square, for pixel art. The factor is always relative to the image as it was opened (the project keeps that image), so scaling again replaces the earlier scale instead of adding to it, and 1× brings back the original. Re-apply the colors afterwards to use the scaled image. Scaling is a history step, so it can be undone.
+2. **Mask** (optional): without a mask the whole image is the piece. To cut out just a part, such as a figure or a Christmas tree:
+   - **Remove background**: removes the background connected to the image border and keeps the largest piece, which also drops a separate signature. **Use the whole image** undoes all masking.
+   - **Brush**: drag with the left button to paint into the piece, with the right button to paint out of it.
+   - **Wand**: click to add an area of similar color, right-click to remove it, such as background enclosed between spokes.
    - **Keep largest piece**, **Fill holes**, **Remove thin parts** (parts too fragile to cut) and **Fill notches**.
-2. **Colors**: reduce the figure's colors with k-means, a fixed palette, median cut or octree. The background is not counted.
-3. **Clean up**: remove patches too small for a number, remove small patches, open, close, or smooth. Right-click a patch to paint it as another color or to exclude it. **Paint by hand** fixes what is left:
-   - **Brush**: paint the chosen color.
-   - **Fix brush**: paint over a hole, speck or ragged edge, and it is filled with the colors around it.
-   - **Fill patch**: click a patch to give it the chosen color, or drag from a patch onto another to give the second the first one's color (no need to choose the color first).
-   - Ctrl+click picks the color under the mouse; clicking a color in the Palette tab chooses it too. Only the figure is painted (the outline is the mask's job), and every stroke can be undone.
-4. **Upscale** (in the Size & export tab): resample the working image by a factor, to work on a finer grid with the same base image. **Pixel blocks** turns every pixel into an n × n block. Bilinear, bicubic and Lanczos interpolate the image instead, and the mask and color borders are smoothed rather than blocky. Re-apply the colors afterwards to use the smoother image. Resampling is a history step, so it can be undone. Sizes in px (brush, cleanup) then mean less mm; the mm hints next to them update.
-5. **Vector**: **Vectorize** turns the patches into shapes, smoothed with the Smoothing of the Paths section. The shapes tile the figure exactly: neighbors share each border, so every border is one engraved line. The views draw the shapes at screen resolution, and numbers are placed in the final shapes. Then edit the shapes (sizes in mm):
+3. **Size**: the width and height of the piece, which is the masked part (or the whole image without a mask), so background around it does not count. Also its rotation on the sheet (**Fit to sheet** makes it as big as the sheet allows, and with **Rotate to fit bigger** it tries every angle), the sheet size and the margin. Because the size is that of the masked part, set it after masking; changing the mask in the Mask step keeps the width. In the steps after Size the scale stays put instead: when a brush or the eraser changes the outline, the piece grows or shrinks in mm, and if it no longer fits the sheet a warning offers to fit it to the sheet again (with the same sheet, margin and rotation settings), undo the edit, or keep it. The Export step shows whether the piece fits and has a **Fit to sheet again** button too. The image shows the piece **on the sheet** while you are in this step: rotated and centered as it will be exported, with its cut outline, the sheet and the margin. When it doesn't fit, the margin and sheet edge turn red and you see how far it sticks out. This view only appears in the Size step.
+4. **Colors**: reduce the piece's colors with k-means, a fixed palette, median cut or octree. The background is not counted. **Your colors** is the list of paints you own: the fixed palette uses it, and clustered colors can be snapped to it. Add colors with **Add…** or with the **Pick colors** tool.
+5. **Clean up** (optional):
+   - **Paint by hand**, with the tool buttons in the panel or above the image:
+     - **Fill**: click a patch to give it the chosen color, or drag from a patch onto another to give the second the first one's color (no need to choose the color first).
+     - **Brush**: paint the chosen color.
+     - **Magic brush**: paint over a hole, speck or ragged edge, and it is filled with the colors around it.
+     - **Eraser**: cut away from the piece, such as a protrusion in the outline.
+     - With **Brush can grow the piece** (on by default) the brush also paints past the edge of the piece, so it can fill a notch in the outline; the mask follows.
+     - Ctrl+click picks the color under the mouse; clicking a color in the Palette tab chooses it too. Every stroke can be undone. The panel describes the tool that is chosen.
+   - **Clean up automatically**, on all colors or on one (**Work on**):
+     - **Remove small patches**: patches with a smaller area (mm²) are filled with the colors around them.
+     - **Remove patches too small for their number**.
+     - **Remove thin parts**: lines, spurs and narrow bridges thinner than this go to the colors around them.
+     - **Fill narrow gaps**: cracks and notches narrower than this are filled in each patch; separate patches stay separate.
+     - **Smooth edges**: every pixel takes the most common color within this width.
+   - Right-click a patch to paint it as another color or to exclude it.
+6. **Shapes**: **Vectorize** turns the patches into shapes, smoothed with the Smoothing of the Paths section. The shapes tile the piece exactly: neighbors share each border, so every border is one engraved line. The views draw the shapes at screen resolution, and numbers are placed in the final shapes. Then edit the shapes:
+   - **Fill**, **Brush**, **Magic brush** and **Eraser** (buttons in the panel or above the image), the hand tools for changing the layout. The brush stroke is a smooth shape taken from whatever was under it, and with **Brush can grow the piece** (on by default) it can paint past the edge to add to the piece. With the magic brush, what you paint over goes to the nearest patches around it, so thin connections, specks and ragged edges disappear. The eraser cuts away from the piece.
    - **Remove small patches**: merge patches smaller than an area, or too small for their number, into the neighbor with the longest shared border.
    - **Grow or shrink a color**, **Remove thin parts** of a color, **Fill notches** in a color. The neighbors give or take the space; the outline stays.
-   - **Outline**: grow or shrink the whole figure.
-   - **Smooth borders** again, all or those of one color.
-   - **Paint patches**, tools for changing the layout by hand (brush radius in mm, `[` / `]` to resize, Ctrl+click picks the color, every stroke can be undone):
-     - **Fill**: drag from a patch onto another, or click patches with the chosen color.
-     - **Brush**: paint the chosen color; the stroke is a smooth shape taken from whatever was under it. It stays inside the figure unless **Brush can grow the figure** is on.
-     - **Fix brush**: what you paint over goes to the nearest patches around it, so thin connections, specks and ragged edges disappear.
-     - **Eraser**: cut away from the figure.
-   - Right-click a patch to paint it as another color, merge it into its neighbor or remove it from the figure.
+   - **Outline** grows or shrinks the whole piece, and **Smooth borders** smooths again, all borders or those of one color.
+   - Right-click a patch to paint it as another color, merge it into its neighbor or remove it from the piece.
 
-   While the figure is vectorized the pixel tabs (Mask, Colors, Clean up) are locked; undo Vectorize to use them again. The shapes are saved in the project.
-6. **Size & export**: set the figure size (the size of the figure itself, not of the whole image, so background around it does not count), its rotation on the sheet (**Fit to sheet** makes it as big as the sheet allows, and with **Rotate to fit bigger** it tries every angle), the sheet size, the margin and the range of number heights. Numbers are as big as fits in their region. Numbers that don't fit at the smallest height are shown in red.
+   Once the piece is vectorized, the pixel steps (Mask, Colors, Clean up) are locked. Opening one shows a banner with **Undo Vectorize**, which goes back in the history to just before it. The shapes are saved in the project.
+7. **Export**: the range of number heights (numbers are as big as fits in their patch; those that don't fit at the smallest height are shown in red), the paths, and **Export laser files** and **Save color key PDF**.
 
-Views (keys 1 to 4): Original + mask, Reduced colors, Paint by numbers, Painted preview. Click a color in the Palette tab, or a patch on the canvas, to highlight that color. The Palette tab counts the patches (areas to paint, one number each) per color and in total. Every step goes into the history (Ctrl+Z / Ctrl+Shift+Z). Projects save as `.pbn`.
+Click a color in the Palette tab, or a patch on the canvas with the Pan tool, to highlight that color. The Palette tab counts the patches (areas to paint, one number each) per color and in total. Every change goes into the history (Ctrl+Z / Ctrl+Shift+Z). Projects save as `.patchwork`; older `.pbn` projects still open.
 
-Mouse: the wheel zooms; drag with the middle or right button to pan (with any tool), or with the left button in the Pan tool. A right click without dragging opens the patch menu. The wheel never changes a setting in the side panels; it scrolls the panel instead. **View > Display settings** sets the transparency background and the mask color.
+Mouse: the wheel zooms; drag with the middle button to pan (with any tool), with the right button in every tool except the mask brush and wand (where the right button removes), or with the left button in the Pan tool. A right click without dragging opens the patch menu. The wheel never changes a setting in the side panels; it scrolls the panel instead. **View > Display settings** sets the transparency background and the mask color.
 
 ## Export
 
-- `name.svg` and `name.dxf`, at real size in mm, with the figure rotated by the set angle and centered on the sheet. Everything is hairlines:
+- `name.svg` and `name.dxf`, at real size in mm, with the piece rotated by the set angle and centered on the sheet. Everything is hairlines:
   - red `#ff0000` / layer `CUT`: the outline
   - blue `#0000ff` / layer `ENGRAVE_LINES`: the lines between colors. Shared borders are a single line, so nothing is engraved twice.
   - black `#000000` / layer `ENGRAVE_NUMBERS`: the numbers, in a single-stroke font, so they can be engraved as lines
   - green `#00c000` / layer `SHEET`: the sheet outline. It is only a reference, so set it to not output (it can be turned off).
 
-  The paths are made for a laser that should keep moving (Paths section of the Size & export tab):
-  - **Smoothing** blurs each traced line along its length, so the pixel steps disappear. The points where three colors meet stay put. For upscaled pixel blocks, set it to about the block size.
+  The paths are made for a laser that should keep moving (Paths section of the Export step; with fine-tuning for Smoothing, Path tolerance, DXF curves and Long strokes):
+  - **Smoothing** blurs each traced line along its length, so the pixel steps disappear. The points where three colors meet stay put. For scaled-up pixel blocks, set it to about the block size.
   - **Curves**: each line is written as a few cubic Bézier curves (SVG `C`, DXF `SPLINE`) within the **path tolerance**, instead of many short straight pieces. Where an engraved line meets the outline, the cut passes exactly through that point. **DXF curves as Polylines** writes short straight pieces instead, for software that can't read splines.
   - **Long strokes**: engraved lines that meet are joined into one stroke, continuing into the straightest line, without drawing anything twice.
   - **Order**: each stroke starts near where the last one ended. The `_colors.txt` reports the paths, points and travel.
@@ -54,7 +71,7 @@ Mouse: the wheel zooms; drag with the middle or right button to pan (with any to
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-./run.sh [image.png | project.pbn]
+./run.sh [image.png | project.patchwork]
 ```
 
 Tests: `.venv/bin/pytest`
@@ -63,4 +80,4 @@ Tests: `.venv/bin/pytest`
 
 - `pbn/core/pipeline.py`: what the document holds at each stage (image, mask, colors, shapes) and the results built from it. Every step is a function from one document state to the next; the drawing, export and statistics use the shapes when there are any and the pixels otherwise, so the steps can be reordered without changing the code that uses the result.
 - `pbn/core/`: the processing code, with no Qt dependency: mask, quantize, cleanup, vectorize (boundary tracing, smoothing, number placement, stroke font), vector (the shapes and their edits), paint (hand painting), curves (Bézier fitting), toolpath (joining and ordering the laser paths), render, export, history, project I/O.
-- `pbn/gui/`: the PySide6 interface.
+- `pbn/gui/`: the PySide6 interface. `steps.py` lists the steps and the tools of each step; the window, step bar, tool bar and hint line are built from it.

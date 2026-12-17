@@ -47,14 +47,14 @@ class QuantizePanel(QWidget):
         top = QWidget()
         top.setLayout(form)
 
-        # Fixed palette / paper library.
+        # Fixed palette: the colors you own.
         self.colors = QListWidget()
         self.colors.setMaximumHeight(130)
         self.colors.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.colors.itemDoubleClicked.connect(self._edit_color)
         add = QPushButton("Add…")
         add.clicked.connect(self._add_color)
-        self.pick = QPushButton("Pick from image")
+        self.pick = QPushButton("Pick from image (I)")
         self.pick.setCheckable(True)
         self.pick.toggled.connect(self.pickToggled)
         rem = QPushButton("Remove")
@@ -66,8 +66,9 @@ class QuantizePanel(QWidget):
         btns.setLayout(row)
         row.setContentsMargins(0, 0, 0, 0)
         self.snap = QCheckBox("Snap clustered colors to this list")
-        lib = section("Palette / paper colors", self.colors, btns, self.snap,
-                      hint("Used by 'Fixed palette', and optionally to snap clusters to papers you own."))
+        lib = section("Your colors", self.colors, btns, self.snap,
+                      hint("The paints you own. Used by 'Fixed palette', and optionally to snap "
+                           "the clustered colors to them. Double-click a color to edit it."))
 
         self.apply = QPushButton("Apply color reduction")
         self.apply.setDefault(True)

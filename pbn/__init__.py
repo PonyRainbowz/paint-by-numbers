@@ -1,1 +1,1 @@
-"""Paint-by-numbers laser cut generator."""
+"""Patchwork: turn an image into a laser-cut paint-by-numbers piece."""

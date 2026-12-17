@@ -1,45 +1,49 @@
-"""Mask controls: choose which parts of the image are part of the cut-out figure."""
+"""Mask controls: optionally cut the piece out of the image.
+
+The brush and wand are tools in the tool bar above the image; this panel holds their
+settings and the operations on the whole mask. Sizes are in mm.
+"""
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFormLayout, QGridLayout, QHBoxLayout,
-                               QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
+                               QSpinBox, QVBoxLayout, QWidget)
 
-from .widgets import hint, section
+from .widgets import LengthSpin, hint, section
 
-# key, label
-TOOLS = [
-    ("pan", "Pan / zoom"),
-    ("brush_exclude", "Brush: paint out"),
-    ("brush_include", "Brush: paint in"),
-    ("wand_exclude", "Wand: remove area"),
-    ("wand_include", "Wand: add area"),
-]
+# What each hand tool does, shown under the tool buttons for the chosen tool.
+TOOL_HELP = {
+    "pan": "Choose a tool to change the mask by hand.",
+    "mask_brush": "Drag with the left button to paint into the piece, with the right button "
+                  "to paint out of it.",
+    "wand": "Click to add an area of similar color to the piece, right-click to remove it, "
+            "for instance background enclosed between spokes.",
+}
 
-# key, title, explanation, default size in px
+# key, title, explanation, default size in mm
 OPS = [
     ("keep_largest", "Keep largest piece",
-     "Drops everything not connected to the main figure (e.g. a signature).", None),
+     "Drops everything not connected to the main piece (e.g. a signature).", None),
     ("fill_holes", "Fill holes",
-     "Fills holes in the figure narrower than this.", 20),
+     "Fills holes in the piece narrower than this.", 12.0),
     ("open", "Remove thin parts",
-     "Removes parts of the figure thinner than this; they would break off the plywood.", 6),
+     "Removes parts of the piece thinner than this; they would break off.", 4.0),
     ("close", "Fill notches",
-     "Fills notches and narrow gaps in the outline.", 6),
+     "Fills notches and narrow gaps in the outline.", 4.0),
 ]
 
 
 class MaskPanel(QWidget):
     autoRequested = Signal(int)           # tolerance
-    toolChanged = Signal(str)
-    brushChanged = Signal(int)            # radius in px
-    opRequested = Signal(str, int)        # op, size in px
+    brushChanged = Signal()
+    opRequested = Signal(str, int, float)  # op, size in px, size in mm
     resetRequested = Signal()
     invertRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.mm_per_px: float | None = None
+        self.status = QLabel()
+        self.status.setWordWrap(True)
 
         # Automatic background removal.
         self.auto_tol = QSpinBox()
@@ -47,6 +51,8 @@ class MaskPanel(QWidget):
         self.auto_tol.setValue(40)
         auto = QPushButton("Remove background")
         auto.clicked.connect(lambda: self.autoRequested.emit(self.auto_tol.value()))
+        reset = QPushButton("Use the whole image")
+        reset.clicked.connect(self.resetRequested)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(QLabel("Tolerance"))
@@ -56,108 +62,76 @@ class MaskPanel(QWidget):
         auto_w = QWidget()
         auto_w.setLayout(row)
 
-        # Tools.
-        self.tools = QButtonGroup(self)
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        for i, (key, label) in enumerate(TOOLS):
-            b = QPushButton(label)
-            b.setCheckable(True)
-            b.setProperty("tool", key)
-            self.tools.addButton(b, i)
-            if i == 0:  # Pan spans the first row; the rest go below it.
-                grid.addWidget(b, 0, 0, 1, 2)
-            else:
-                grid.addWidget(b, 1 + (i - 1) // 2, (i - 1) % 2)
-        self.tools.button(0).setChecked(True)
-        self.tools.idClicked.connect(lambda i: self.toolChanged.emit(TOOLS[i][0]))
-        tools_w = QWidget()
-        tools_w.setLayout(grid)
-
-        self.brush = QSpinBox()
-        self.brush.setRange(1, 500)
-        self.brush.setValue(12)
-        self.brush.setSuffix(" px")
-        self.brush.valueChanged.connect(self.brushChanged)
-        self.brush_mm = QLabel()
+        self.brush = LengthSpin(5.0, 0.1, 500, 0.5, 1)
+        self.brush.valueChanged.connect(lambda _: self.brushChanged.emit())
         self.wand_tol = QSpinBox()
         self.wand_tol.setRange(0, 255)
         self.wand_tol.setValue(30)
         self.contiguous = QCheckBox("Connected area only")
         self.contiguous.setChecked(True)
+        self.tool_box = QWidget()  # the main window adds the tool buttons
+        QHBoxLayout(self.tool_box).setContentsMargins(0, 0, 0, 0)
         form = QFormLayout()
-        brow = QHBoxLayout()
-        brow.setContentsMargins(0, 0, 0, 0)
-        brow.addWidget(self.brush)
-        brow.addWidget(self.brush_mm)
-        brow.addStretch()
-        bw = QWidget()
-        bw.setLayout(brow)
-        form.addRow("Brush radius", bw)
+        form.addRow("Brush radius", self.brush)
         form.addRow("Wand tolerance", self.wand_tol)
         form.addRow("", self.contiguous)
         opts = QWidget()
         opts.setLayout(form)
 
         lay = QVBoxLayout(self)
-        lay.addWidget(section("Automatic", auto_w,
-                              hint("Removes the background around the figure: everything with "
-                                   "the color of the image border that connects to the border. "
-                                   "Enclosed background (e.g. between spokes) needs the wand.")))
-        lay.addWidget(section("Paint", tools_w, opts,
-                              hint("Excluded parts are dimmed in the Original view. Brush: drag. "
-                                   "Wand: click. Middle-drag pans in any tool. "
-                                   "Hold Ctrl/Shift while clicking with the wand to do the "
-                                   "opposite.")))
+        lay.addWidget(self.status)
+        lay.addWidget(section("Automatic", auto_w, reset,
+                              hint("Remove background drops everything with the color of the "
+                                   "image border that connects to the border. Enclosed "
+                                   "background (e.g. between spokes) needs the wand. Use the "
+                                   "whole image undoes all masking.")))
+        self.tool_help = hint(TOOL_HELP["pan"])
+        lay.addWidget(section("By hand", self.tool_box, self.tool_help, opts,
+                              hint("Parts outside the piece are dimmed.")))
 
-        self.spins, self.mm_labels = {}, {}
+        self.spins: dict[str, LengthSpin] = {}
         for key, title, text, default in OPS:
             btn = QPushButton("Apply")
             btn.clicked.connect(lambda _=False, k=key: self._emit(k))
             row = QHBoxLayout()
             row.setContentsMargins(0, 0, 0, 0)
             if default is not None:
-                spin = QSpinBox()
-                spin.setRange(1, 500)
-                spin.setValue(default)
-                spin.setSuffix(" px")
-                mm = QLabel()
-                mm.setStyleSheet("color: palette(placeholder-text);")
-                spin.valueChanged.connect(self._update_mm)
+                spin = LengthSpin(default, 0.1, 500, 0.5, 1)
                 row.addWidget(spin)
-                row.addWidget(mm)
-                self.spins[key], self.mm_labels[key] = spin, mm
+                self.spins[key] = spin
             row.addStretch()
             row.addWidget(btn)
             w = QWidget()
             w.setLayout(row)
             lay.addWidget(section(title, w, hint(text)))
 
-        reset = QPushButton("Include everything")
-        reset.clicked.connect(self.resetRequested)
-        invert = QPushButton("Invert")
+        invert = QPushButton("Invert the mask")
         invert.clicked.connect(self.invertRequested)
-        row = QHBoxLayout()
-        row.addWidget(reset)
-        row.addWidget(invert)
-        lay.addLayout(row)
+        lay.addWidget(invert)
         lay.addStretch()
-        self._update_mm()
 
-    def tool(self) -> str:
-        return TOOLS[self.tools.checkedId()][0]
+    def show_tool(self, key: str) -> None:
+        """Describe the chosen hand tool."""
+        self.tool_help.setText(TOOL_HELP.get(key, TOOL_HELP["pan"]))
 
     def set_scale(self, mm_per_px: float | None) -> None:
-        self.mm_per_px = mm_per_px
-        self._update_mm()
+        self.brush.set_scale(mm_per_px)
+        for spin in self.spins.values():
+            spin.set_scale(mm_per_px)
 
-    def _update_mm(self):
-        def mm(px):
-            return f"≈ {px * self.mm_per_px:.1f} mm" if self.mm_per_px else ""
-        for key, spin in self.spins.items():
-            self.mm_labels[key].setText(mm(spin.value()))
-        self.brush_mm.setText(mm(2 * self.brush.value()).replace("≈", "⌀"))
+    def set_mask_info(self, included: float | None, size: str | None = None) -> None:
+        """Share of the image in the piece (0..1) and its size, or None without an image."""
+        if included is None:
+            self.status.setText("")
+            return
+        if included >= 0.9999:
+            text = "<b>No mask:</b> the whole image is the piece"
+        else:
+            text = f"<b>Masked:</b> the piece is {included * 100:.0f}% of the image"
+        if size:
+            text += f", {size} (set in the Size step)"
+        self.status.setText(text + ".")
 
     def _emit(self, key: str):
         spin = self.spins.get(key)
-        self.opRequested.emit(key, spin.value() if spin else 0)
+        self.opRequested.emit(key, spin.px_int() if spin else 0, spin.value() if spin else 0.0)

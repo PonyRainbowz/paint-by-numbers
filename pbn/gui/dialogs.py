@@ -167,7 +167,7 @@ class DisplaySettingsDialog(QDialog):
         lay.addWidget(mk_box)
         lay.addWidget(hint("Square size is in working pixels, so the pattern scales with the "
                            "image. A solid color that is not in your image is easiest to tell "
-                           "apart from the figure."))
+                           "apart from the piece."))
         lay.addWidget(buttons)
 
         self._load(style)

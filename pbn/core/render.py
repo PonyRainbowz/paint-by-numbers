@@ -151,3 +151,61 @@ def render_legend(palette, swatch: int = 60) -> np.ndarray:
         cv2.putText(img, text, (x + swatch + 12, y + swatch // 2 + 9), cv2.FONT_HERSHEY_SIMPLEX,
                     0.8, (0, 0, 0), 2, cv2.LINE_AA)
     return img
+
+
+SHEET_PREVIEW_PX = 1800      # longest side of the sheet in the sheet view
+SHEET_COLOR = (224, 200, 160)  # plywood
+SHEET_BACKDROP = (60, 60, 66)
+
+
+@dataclass
+class SheetView:
+    """The sheet view image; sheet mm (x, y) is at pixel px_per_mm * (x, y) + origin."""
+    image: np.ndarray
+    px_per_mm: float
+    origin: np.ndarray
+    fits: bool
+
+
+def render_sheet(image: np.ndarray, mask: np.ndarray | None, hull_px: np.ndarray,
+                 mm_per_px: float, angle: float, sheet_w: float, sheet_h: float,
+                 margin: float) -> SheetView:
+    """The piece on the sheet, rotated and centered as the export places it: the sheet,
+    its margin (red when the piece doesn't fit), and the piece with a dark outline where
+    it is cut. A piece bigger than the sheet shows how far it sticks out."""
+    from .fit import place
+
+    R, offset, x, y, w, h, fits = place(np.asarray(hull_px) * mm_per_px, angle, sheet_w,
+                                        sheet_h, margin)
+    lo = np.array([min(0.0, x), min(0.0, y)])
+    hi = np.array([max(sheet_w, x + w), max(sheet_h, y + h)])
+    k = SHEET_PREVIEW_PX / max(hi - lo)
+    pad = round(0.04 * SHEET_PREVIEW_PX)
+    origin = pad - k * lo
+    W, H = (np.round(k * (hi - lo)) + 2 * pad).astype(int)
+    out = np.empty((H, W, 3), np.uint8)
+    out[:] = SHEET_BACKDROP
+
+    def at(xm, ym):
+        return int(round(origin[0] + k * xm)), int(round(origin[1] + k * ym))
+
+    cv2.rectangle(out, at(0, 0), at(sheet_w, sheet_h), SHEET_COLOR, -1)
+    # Image pixel corners p map to k * (R @ (mm_per_px * p) + offset) + origin; OpenCV maps
+    # pixel centers, half a pixel in on both sides.
+    A = k * mm_per_px * R
+    b = k * offset + origin + A @ np.array([0.5, 0.5]) - 0.5
+    M = np.hstack([A, b[:, None]])
+    flags = cv2.INTER_AREA if k * mm_per_px < 1 else cv2.INTER_LINEAR
+    piece = cv2.warpAffine(image, M, (W, H), flags=flags)
+    m = np.ones(image.shape[:2], np.uint8) if mask is None else np.asarray(mask, np.uint8)
+    inside = cv2.warpAffine(m * 255, M, (W, H), flags=cv2.INTER_LINEAR) >= 128
+    out[inside] = piece[inside]
+    contours, _ = cv2.findContours(inside.astype(np.uint8), cv2.RETR_EXTERNAL,
+                                   cv2.CHAIN_APPROX_NONE)
+    cv2.drawContours(out, contours, -1, (255, 255, 255), 4, cv2.LINE_AA)
+    cv2.drawContours(out, contours, -1, (20, 20, 20), 2, cv2.LINE_AA)
+    cv2.rectangle(out, at(margin, margin), at(sheet_w - margin, sheet_h - margin),
+                  (120, 110, 90) if fits else (230, 30, 40), 1 if fits else 3, cv2.LINE_AA)
+    if not fits:  # the sheet's edge, over the piece
+        cv2.rectangle(out, at(0, 0), at(sheet_w, sheet_h), (230, 30, 40), 2, cv2.LINE_AA)
+    return SheetView(out, k, origin, fits)

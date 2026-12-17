@@ -1,4 +1,4 @@
-"""Entry point: python -m pbn [image-or-project]"""
+"""Entry point of Patchwork: python -m pbn [image-or-project]"""
 from __future__ import annotations
 
 import os
@@ -24,24 +24,37 @@ def _clean_snap_environment() -> None:
             os.environ[name] = ":".join(parts)
 
 
+def _carry_over_settings() -> None:
+    """Copy the preferences saved under the app's old name, once."""
+    from PySide6.QtCore import QSettings
+
+    new = QSettings()
+    if new.allKeys():
+        return
+    old = QSettings("PaintByNumbers", "PaintByNumbers")
+    for key in old.allKeys():
+        new.setValue(key, old.value(key))
+
+
 def main() -> int:
     _clean_snap_environment()
 
     from PySide6.QtWidgets import QApplication
 
-    from .gui.main_window import MainWindow
+    from .gui.main_window import MainWindow, is_project
     from .gui.widgets import NoWheelOnInputs
 
     app = QApplication(sys.argv)
-    app.setOrganizationName("PaintByNumbers")
-    app.setApplicationName("PaintByNumbers")
+    app.setOrganizationName("Patchwork")
+    app.setApplicationName("Patchwork")
+    _carry_over_settings()
     wheel_filter = NoWheelOnInputs(app)
     app.installEventFilter(wheel_filter)
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:
         path = sys.argv[1]
-        if path.endswith(".pbn"):
+        if is_project(path):
             win.load_project_file(path)
         else:
             win.load_image(path)

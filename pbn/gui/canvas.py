@@ -16,7 +16,8 @@ class ImageCanvas(QGraphicsView):
     clicked = Signal(int, int, bool)            # y, x, modifier held (Ctrl/Shift)
     contextRequested = Signal(int, int, QPoint)  # y, x, global position
     hovered = Signal(int, int)                  # y, x (-1 when outside)
-    stroked = Signal(list)                      # brush stroke: [(y, x), ...] in image pixels
+    stroked = Signal(list, bool)                # brush stroke [(y, x), ...] in image pixels,
+                                                # True when drawn with the right button
     dragged = Signal(int, int, int, int)        # click tool drag: from y, x to y, x
 
     def __init__(self, parent=None):
@@ -64,6 +65,11 @@ class ImageCanvas(QGraphicsView):
         self.tool = PAN
         self.brush_radius = 10
         self.brush_color = QColor(255, 80, 80, 140)
+        # Right button: draws strokes with the brush (in brush_color2) and clicks with the
+        # click tool, instead of panning and opening the menu. Middle still pans.
+        self.right_button = False
+        self.brush_color2 = QColor(255, 80, 80, 140)
+        self._secondary = False                # the current stroke is a right-button one
         self.set_tool(PAN)
 
     # ------------------------------------------------------------ image
@@ -136,7 +142,8 @@ class ImageCanvas(QGraphicsView):
                 path.lineTo(QPointF(x, y))
             if len(self._stroke) == 1:
                 path.lineTo(QPointF(self._stroke[0][1] + 0.01, self._stroke[0][0]))
-        pen = QPen(self.brush_color, 2 * self.brush_radius, Qt.PenStyle.SolidLine,
+        color = self.brush_color2 if self._secondary else self.brush_color
+        pen = QPen(color, 2 * self.brush_radius, Qt.PenStyle.SolidLine,
                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
         self._stroke_item.setPen(pen)
         self._stroke_item.setPath(path)
@@ -149,6 +156,8 @@ class ImageCanvas(QGraphicsView):
 
     def _pans(self, button) -> bool:
         """Dragging with this button pans: middle and right always, left with the pan tool."""
+        if button == Qt.MouseButton.RightButton and self.right_button and self.tool != PAN:
+            return False
         return (button in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton)
                 or (button == Qt.MouseButton.LeftButton and self.tool == PAN))
 
@@ -157,9 +166,11 @@ class ImageCanvas(QGraphicsView):
         self._panned = False
         held = e.modifiers() & (Qt.KeyboardModifier.ControlModifier
                                 | Qt.KeyboardModifier.ShiftModifier)
-        if (self.tool == BRUSH and e.button() == Qt.MouseButton.LeftButton and self._shape
-                and not held):  # Ctrl/Shift+click with a brush is a click, not a stroke
+        right = e.button() == Qt.MouseButton.RightButton and self.right_button
+        if (self.tool == BRUSH and (e.button() == Qt.MouseButton.LeftButton or right)
+                and self._shape and not held):  # Ctrl/Shift+click with a brush is a click
             p = self.mapToScene(self._press)
+            self._secondary = right
             self._stroke = [(p.y(), p.x())]
             self._draw_stroke()
             return
@@ -206,7 +217,7 @@ class ImageCanvas(QGraphicsView):
             pts = [(round(y, 2), round(x, 2)) for y, x in self._stroke]
             self._stroke = None
             self._draw_stroke()
-            self.stroked.emit(pts)
+            self.stroked.emit(pts, self._secondary)
             return
         if self._drag is not None and e.button() == Qt.MouseButton.LeftButton:
             (_, (y0, x0)), moved = self._drag, self._drag_item.isVisible()
@@ -232,7 +243,10 @@ class ImageCanvas(QGraphicsView):
                                         | Qt.KeyboardModifier.ShiftModifier))
             self.clicked.emit(px[0], px[1], mod)
         elif e.button() == Qt.MouseButton.RightButton:
-            self.contextRequested.emit(px[0], px[1], e.globalPosition().toPoint())
+            if self.right_button and self.tool == CLICK:
+                self.clicked.emit(px[0], px[1], True)  # right click: the opposite action
+            else:
+                self.contextRequested.emit(px[0], px[1], e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e):
         pos = e.position().toPoint()

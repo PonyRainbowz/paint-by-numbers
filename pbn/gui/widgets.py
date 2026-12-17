@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject
+from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox,
                                QApplication, QColorDialog, QComboBox, QDoubleSpinBox, QFrame,
-                               QLabel, QScrollBar, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QScrollBar, QVBoxLayout,
+                               QWidget)
 
 from ..core.model import RGB
 
@@ -61,6 +62,56 @@ def section(title: str, *widgets: QWidget) -> QFrame:
     for w in widgets:
         lay.addWidget(w)
     return box
+
+
+class LengthSpin(QWidget):
+    """A length in mm (or an area in mm² with `area`), with the matching number of image
+    pixels next to it in grey."""
+    valueChanged = Signal(float)
+
+    def __init__(self, mm: float, lo: float = 0.05, hi: float = 1000.0, step: float = 0.5,
+                 decimals: int = 2, area: bool = False, parent=None):
+        super().__init__(parent)
+        self.area = area
+        self.spin = mm_spin(mm, lo, hi, step, decimals, " mm²" if area else " mm")
+        self.px_label = QLabel()
+        self.px_label.setStyleSheet("color: palette(placeholder-text);")
+        self.mm_per_px: float | None = None
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.spin)
+        row.addWidget(self.px_label)
+        row.addStretch()
+        self.spin.valueChanged.connect(self._changed)
+
+    def value(self) -> float:
+        return self.spin.value()
+
+    def setValue(self, mm: float) -> None:
+        self.spin.setValue(mm)
+
+    def px(self) -> float:
+        """The value in image pixels (px² for an area; 1 mm per px until the scale is known)."""
+        mm = self.mm_per_px or 1.0
+        return self.spin.value() / (mm * mm if self.area else mm)
+
+    def px_int(self) -> int:
+        return max(1, int(round(self.px())))
+
+    def set_scale(self, mm_per_px: float | None) -> None:
+        self.mm_per_px = mm_per_px
+        self._update()
+
+    def _changed(self, v):
+        self._update()
+        self.valueChanged.emit(v)
+
+    def _update(self):
+        if not self.mm_per_px:
+            self.px_label.setText("")
+            return
+        px, unit = self.px(), "px²" if self.area else "px"
+        self.px_label.setText(f"≈ {px:.1f} {unit}" if px < 10 else f"≈ {px:.0f} {unit}")
 
 
 def hint(text: str) -> QLabel:

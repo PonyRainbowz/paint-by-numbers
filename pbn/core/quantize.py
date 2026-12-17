@@ -12,15 +12,16 @@ METHODS = ("kmeans", "fixed", "median_cut", "octree")
 REPRESENTATIVES = ("mean", "median", "medoid")
 
 
-def load_image(path: str, max_px: int) -> np.ndarray:
-    """Load an image as RGB uint8, flattening alpha onto white and downscaling."""
+def load_image(path: str, max_px: int | None = None) -> np.ndarray:
+    """Load an image as RGB uint8, flattening alpha onto white; downscaled to `max_px` on
+    the longest side if given."""
     img = Image.open(path)
     if img.mode in ("RGBA", "LA", "P"):
         img = img.convert("RGBA")
         bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
         img = Image.alpha_composite(bg, img)
     img = img.convert("RGB")
-    scale = max_px / max(img.size)
+    scale = max_px / max(img.size) if max_px else 1.0
     if scale < 1:
         img = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
     return np.asarray(img, dtype=np.uint8).copy()
@@ -94,7 +95,7 @@ def pillow_quantize(image: np.ndarray, k: int, method: str, mode: str) -> tuple[
 
 
 def snap(palette, library) -> list[RGB]:
-    """Replace each palette color by the nearest color from a paper library."""
+    """Replace each palette color by the nearest color from a library of colors you own."""
     if not library:
         return list(palette)
     lib = palette_array(library)

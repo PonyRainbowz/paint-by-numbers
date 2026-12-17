@@ -447,3 +447,93 @@ def test_vector_brush_fix_and_eraser():
 
     far = V.stroke_area([(-50, -50)], 3)
     assert V.paint_area(vm, far, c) is vm and V.fix_area(vm, far) is vm  # no change
+
+
+def test_mask_change_drops_colors_without_pixels():
+    img = np.zeros((20, 20, 3), np.uint8)
+    img[:, 10:] = 200
+    labels = (np.arange(20)[None, :] >= 10).repeat(20, 0).astype(np.uint8)
+    s = DocumentState(source=img, mask=np.ones((20, 20), bool), labels=labels,
+                      palette=((0, 0, 0), (200, 200, 200)))
+    m = np.zeros((20, 20), bool)
+    m[:, 12:] = True
+    out = mask.apply_mask(s, img, m, "Mask")
+    assert out.palette == ((200, 200, 200),)
+    assert set(np.unique(out.labels)) == {0, EXCLUDED}
+
+
+def test_every_step_tool_exists_and_shortcuts_are_unique_per_step():
+    from pbn.gui.steps import STEPS, TOOLS
+
+    assert STEPS[0].key == "image" and STEPS[-1].key == "export"
+    for st in STEPS:
+        assert st.tools[0] == "pan"
+        assert all(t in TOOLS for t in st.tools)
+        keys = [TOOLS[t].shortcut for t in st.tools]
+        assert len(keys) == len(set(keys)), st.key
+
+
+def test_scale_is_relative_to_the_image_as_opened(tmp_path):
+    from pbn.core.project_io import load_project, save_project
+    from pbn.core.resample import resample_state
+
+    rng = np.random.default_rng(1)
+    img = rng.integers(0, 255, (40, 60, 3), dtype=np.uint8)
+    labels = (np.arange(60)[None, :] >= 30).repeat(40, 0).astype(np.uint8)
+    st = DocumentState(source=img, mask=np.ones((40, 60), bool), labels=labels,
+                       palette=((0, 0, 0), (255, 255, 255)))
+    once = resample_state(st, 0.5, "lanczos")
+    twice = resample_state(once, 0.5, "lanczos")
+    assert once.source.shape == twice.source.shape == (20, 30, 3)
+    assert np.array_equal(once.source, twice.source)
+    assert twice.labels.shape == (20, 30) and twice.scale == 0.5
+
+    up = resample_state(twice, 2, "blocks")
+    assert up.source.shape == (80, 120, 3) and up.labels.shape == (80, 120)
+    back = resample_state(up, 1, "lanczos")
+    assert np.array_equal(back.source, img) and back.original is None
+
+    save_project(str(tmp_path / "p.patchwork"), up.source, up, Settings())
+    _, loaded, _ = load_project(str(tmp_path / "p.patchwork"))
+    assert np.array_equal(loaded.original, img) and loaded.scale == 2
+    assert resample_state(loaded, 0.5, "lanczos").source.shape == (20, 30, 3)
+
+
+def test_sheet_view_places_the_piece_like_the_export():
+    from pbn.core.fit import figure_hull, place
+    from pbn.core.render import render_sheet
+
+    img = np.zeros((40, 80, 3), np.uint8)
+    img[:] = (0, 200, 0)
+    m = np.zeros((40, 80), bool)
+    m[10:30, 20:60] = True  # the piece: 40 x 20 px
+    hull = figure_hull(m)
+    sv = render_sheet(img, m, hull, 5.0, 90, 300, 400, 10)  # 200 x 100 mm, turned upright
+    R, offset, x, y, w, h, fits = place(hull * 5.0, 90, 300, 400, 10)
+    assert fits and sv.fits and abs(w - 100) < 1e-6 and abs(h - 200) < 1e-6
+    green = np.all(sv.image == (0, 200, 0), axis=2)
+    ys, xs = np.nonzero(green)
+    mx = (np.array([xs.min(), xs.max() + 1]) - sv.origin[0]) / sv.px_per_mm
+    my = (np.array([ys.min(), ys.max() + 1]) - sv.origin[1]) / sv.px_per_mm
+    assert np.allclose(mx, [x, x + w], atol=2) and np.allclose(my, [y, y + h], atol=2)
+    # Too big: the view grows to show the overhang.
+    big = render_sheet(img, m, hull, 20.0, 0, 300, 400, 10)
+    assert not big.fits and big.origin[0] > big.image.shape[1] * 0.04 + 1
+
+
+def test_brush_can_grow_the_piece_and_eraser_cuts_it():
+    from pbn.core import paint
+
+    labels = np.full((20, 20), EXCLUDED, np.uint8)
+    labels[5:15, 5:15] = 0
+    area = np.zeros((20, 20), bool)
+    area[8:10, 12:18] = True  # half in, half out of the piece
+    kept = paint.paint(labels, area, 1)
+    assert (kept[8:10, 12:15] == 1).all() and (kept[8:10, 15:18] == EXCLUDED).all()
+    grown = paint.paint(labels, area, 1, grow=True)
+    assert (grown[8:10, 12:18] == 1).all()
+    cut = paint.erase(grown, area)
+    assert (cut[8:10, 12:18] == EXCLUDED).all() and (cut[5:8, 5:15] == 0).all()
+    import pytest
+    with pytest.raises(ValueError):
+        paint.erase(labels, labels != EXCLUDED)

@@ -7,7 +7,7 @@ from scipy import ndimage
 
 from .cleanup import disk
 from .model import EXCLUDED, DocumentState
-from .quantize import nearest
+from .quantize import compact_masked, nearest
 from .regions import FOUR
 
 
@@ -40,11 +40,11 @@ def wand(image: np.ndarray, y: int, x: int, tolerance: float, contiguous: bool =
     return lab == lab[y, x]
 
 
-def brush(shape, points, radius: int) -> np.ndarray:
+def brush(shape, points, radius: float) -> np.ndarray:
     """Mask of a brush stroke through `points` [(y, x), ...]."""
     canvas = np.zeros(shape[:2], dtype=np.uint8)
     pts = [(int(round(x)), int(round(y))) for y, x in points]
-    r = max(1, int(radius))
+    r = max(1, int(round(radius)))
     if len(pts) == 1:
         cv2.circle(canvas, pts[0], r, 1, -1)
     for a, b in zip(pts, pts[1:]):
@@ -98,7 +98,7 @@ def close_mask(mask: np.ndarray, radius: int) -> np.ndarray:
 def apply_mask(state: DocumentState, image: np.ndarray, mask: np.ndarray,
                description: str) -> DocumentState:
     """New state with `mask`. Existing colors are kept; newly included pixels get the
-    nearest palette color."""
+    nearest palette color, and colors left without pixels are dropped."""
     mask = np.asarray(mask, dtype=bool)
     if state.labels is None or not state.palette:
         return state.evolve(mask=mask, description=description)
@@ -107,4 +107,5 @@ def apply_mask(state: DocumentState, image: np.ndarray, mask: np.ndarray,
     new = mask & (np.asarray(state.labels) == EXCLUDED)
     if new.any():
         labels[new] = nearest(image[new].reshape(-1, 1, 3), state.palette).ravel()
-    return state.evolve(mask=mask, labels=labels, description=description)
+    labels, palette = compact_masked(labels, state.palette)
+    return state.evolve(mask=mask, labels=labels, palette=tuple(palette), description=description)

@@ -468,7 +468,7 @@ def merge_face(vm: VectorMap, i: int) -> VectorMap:
 def delete_face(vm: VectorMap, i: int) -> VectorMap:
     """Remove the face from the figure (it is cut out or becomes a notch)."""
     if len(vm.faces) <= 1:
-        raise ValueError("That would remove the whole figure")
+        raise ValueError("That would remove the whole piece")
     return rebuild([f for k, f in enumerate(vm.faces) if k != i], vm.shape, base=vm)
 
 
@@ -480,7 +480,7 @@ def offset_outline(vm: VectorMap, d: float) -> VectorMap:
         faces = [(p if inner.contains(p) else _inter(p, inner), c)
                  for p, c in vm.faces]
         if not any(not p.is_empty for p, _ in faces):
-            raise ValueError("That would remove the whole figure")
+            raise ValueError("That would remove the whole piece")
         return rebuild(faces, vm.shape, base=vm)
     ring = _diff(fig.buffer(d, quad_segs=8), fig)
     shared = _give_to_nearest(ring, list(vm.faces), d)
@@ -564,7 +564,7 @@ def erase_area(vm: VectorMap, area) -> VectorMap:
         return vm
     faces = [(_diff(p, region) if p.intersects(region) else p, c) for p, c in vm.faces]
     if not any(not p.is_empty for p, _ in faces):
-        raise ValueError("That would remove the whole figure")
+        raise ValueError("That would remove the whole piece")
     return rebuild(faces, vm.shape, base=vm)
 
 

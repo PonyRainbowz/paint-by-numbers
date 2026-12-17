@@ -1,4 +1,4 @@
-"""Change the working resolution of a document (upscale for finer processing)."""
+"""Scale a document up (for smoother lines) or down (for speed)."""
 from __future__ import annotations
 
 import cv2
@@ -8,10 +8,10 @@ from .model import EXCLUDED, DocumentState
 
 # key, label, OpenCV interpolation
 METHODS = [
-    ("blocks", "Pixel blocks (n × n)", cv2.INTER_NEAREST),
-    ("bilinear", "Bilinear", cv2.INTER_LINEAR),
+    ("lanczos", "Smooth (Lanczos)", cv2.INTER_LANCZOS4),
     ("bicubic", "Bicubic", cv2.INTER_CUBIC),
-    ("lanczos", "Lanczos", cv2.INTER_LANCZOS4),
+    ("bilinear", "Bilinear", cv2.INTER_LINEAR),
+    ("blocks", "Pixel blocks (hard n × n squares)", cv2.INTER_NEAREST),
 ]
 _INTERP = {k: i for k, _, i in METHODS}
 
@@ -36,16 +36,20 @@ def resample_image(image: np.ndarray, factor: float, method: str) -> np.ndarray:
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
-def resample_labels(labels: np.ndarray, factor: float, smooth: bool) -> np.ndarray:
-    """Resize a label map. Smooth: each label is resized as a soft mask and every
-    pixel takes the strongest one, which gives smooth boundaries instead of blocks."""
+def resample_labels(labels: np.ndarray, factor: float, smooth: bool,
+                    shape: tuple[int, int] | None = None) -> np.ndarray:
+    """Resize a label map by `factor`, or to `shape` (h, w) if given. Smooth: each label is
+    resized as a soft mask and every pixel takes the strongest one, which gives smooth
+    boundaries instead of blocks."""
+    h, w = shape if shape is not None else new_shape(labels.shape, factor)
+    if (h, w) == labels.shape[:2]:
+        return labels
     if not smooth:
-        if _is_int(factor):
-            n = int(round(factor))
+        H, W = labels.shape[:2]
+        n = h // H
+        if n >= 1 and h == n * H and w == n * W:  # a whole number of times as big: blocks
             return np.repeat(np.repeat(labels, n, axis=0), n, axis=1)
-        h, w = new_shape(labels.shape, factor)
         return cv2.resize(labels, (w, h), interpolation=cv2.INTER_NEAREST)
-    h, w = new_shape(labels.shape, factor)
     best = np.full((h, w), -1.0, dtype=np.float32)
     out = np.zeros((h, w), dtype=labels.dtype)
     for c in np.unique(labels):
@@ -57,20 +61,31 @@ def resample_labels(labels: np.ndarray, factor: float, smooth: bool) -> np.ndarr
 
 
 def resample_state(state: DocumentState, factor: float, method: str) -> DocumentState:
-    """Resample the source image, mask and colors of a document."""
+    """Scale the document to `factor` times the image as it was opened.
+
+    The image is always made from the original, so scaling again replaces the earlier
+    scale instead of adding to it; the mask and colors are resized from where they are now.
+    """
     from .quantize import compact_masked
 
     if state.source is None:
         raise ValueError("No image")
     smooth = method != "blocks"
-    source = resample_image(state.source, factor, method)
+    base = state.original if state.original is not None else state.source
+    source = base if abs(factor - 1) < 1e-9 else resample_image(base, factor, method)
+    shape = source.shape[:2]
     labels, palette = state.labels, state.palette
     if labels is not None:
-        labels, palette = compact_masked(resample_labels(np.asarray(labels), factor, smooth), palette)
+        labels, palette = compact_masked(
+            resample_labels(np.asarray(labels), factor, smooth, shape), palette)
         mask = labels != EXCLUDED
     else:
-        mask = resample_labels(np.asarray(state.mask).astype(np.uint8), factor, smooth).astype(bool)
-    name = dict((k, l) for k, l, _ in METHODS)[method]
-    h, w = source.shape[:2]
+        mask = resample_labels(np.asarray(state.mask).astype(np.uint8), factor, smooth,
+                               shape).astype(bool)
+    name = dict((k, l) for k, l, _ in METHODS)[method].split(" (")[0]
+    h, w = shape
+    how = "" if factor <= 1 else f" ({name})"
     return state.evolve(source=source, mask=mask, labels=labels, palette=tuple(palette),
-                        description=f"Resample {factor:g}× ({name}) → {w} × {h} px")
+                        original=None if source is base else base,
+                        scale=float(factor), scale_method=method,
+                        description=f"Scale to {factor:g}×{how} → {w} × {h} px")

@@ -31,9 +31,8 @@ class Settings:
     max_font_mm: float = 18.0
     engrave_outline: bool = False    # also engrave the outline (besides cutting it)
     sheet_outline: bool = True       # draw the sheet border (not to be cut) as a reference
-    max_working_px: int = 2000       # long side of the image when it is opened
-    resample_factor: float = 3.0     # for "Resample now": working pixels per current pixel
-    resample_method: str = "blocks"  # see core.resample.METHODS
+    resample_factor: float = 2.0     # for "Scale the image": new pixels per current pixel
+    resample_method: str = "lanczos"  # see core.resample.METHODS
 
     def mm_per_px(self, figure_width_px: int) -> float:
         """Scale for a figure whose bounding box is `figure_width_px` wide."""
@@ -44,13 +43,15 @@ class Settings:
 class DocumentState:
     """One undoable snapshot of the document.
 
-    source:  (H, W, 3) RGB working image (resampling changes it, so it is part of history)
+    source:  (H, W, 3) RGB working image (scaling changes it, so it is part of history)
     mask:    (H, W) bool, True where the pixel belongs to the figure
     labels:  (H, W) uint8 palette index per pixel, EXCLUDED outside the mask
     palette: colors of the quantized image; color i is painted as number i + 1
     vector:  the figure as colored shapes (core.vector.VectorMap) once vectorized, else None.
              Made from the labels: a change to the source, mask or labels without new
              shapes drops them (see core.pipeline).
+    original: the image as opened, when `source` is a scaled copy of it (else None)
+    scale:   size of `source` relative to the image as opened, made with `scale_method`
     """
 
     source: np.ndarray | None = None
@@ -59,9 +60,12 @@ class DocumentState:
     palette: tuple[RGB, ...] = ()
     description: str = ""
     vector: object | None = None
+    original: np.ndarray | None = None
+    scale: float = 1.0
+    scale_method: str = ""
 
     def __post_init__(self):
-        for arr in (self.source, self.mask, self.labels):
+        for arr in (self.source, self.mask, self.labels, self.original):
             if arr is not None:
                 arr.setflags(write=False)
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .fit import rotation_matrix
+from .fit import place
 from .model import DocumentState, Settings, hex_color
 from .curves import flatten, is_closed
 from . import pipeline
@@ -53,22 +53,14 @@ def placement(drawing: Drawing, settings: Settings) -> Placement:
     A mirrored drawing turns the other way, so it lands in the same footprint.
     """
     angle = -settings.rotation_deg if drawing.mirrored else settings.rotation_deg
-    R = rotation_matrix(angle)
     if drawing.outline:
         pts = np.concatenate([np.asarray(p, dtype=np.float64) for p in drawing.outline])
     else:
         x0, y0, x1, y1 = drawing.bounds
         pts = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float64)
-    q = pts @ R.T
-    lo, hi = q.min(axis=0), q.max(axis=0)
-    w, h = hi - lo
-    x = (settings.sheet_w_mm - w) / 2
-    y = (settings.sheet_h_mm - h) / 2
-    m = settings.margin_mm
-    fits = (w + 2 * m <= settings.sheet_w_mm + 1e-6
-            and h + 2 * m <= settings.sheet_h_mm + 1e-6)
-    return Placement(angle, R, np.array([x, y]) - lo, float(x), float(y), float(w), float(h),
-                     bool(fits))
+    R, offset, x, y, w, h, fits = place(pts, angle, settings.sheet_w_mm, settings.sheet_h_mm,
+                                        settings.margin_mm)
+    return Placement(angle, R, offset, x, y, w, h, fits)
 
 
 def _fmt(v: float) -> str:
@@ -214,7 +206,7 @@ def write_color_key(path: str, state: DocumentState, drawing: Drawing, settings:
 
     patches, areas = color_stats(state, drawing.mm_per_px)
     fw, fh = drawing.figure_size
-    info = [f"Figure {fw / 10:.1f} x {fh / 10:.1f} cm, total area {areas.sum():.0f} cm\u00b2"]
+    info = [f"Piece {fw / 10:.1f} x {fh / 10:.1f} cm, total area {areas.sum():.0f} cm\u00b2"]
     write_color_key_pdf(path, state.palette, patches, areas, title, info)
 
 
@@ -254,7 +246,7 @@ def _export_set(state: DocumentState, settings: Settings, out_dir: str, name: st
     summary = [
         "Paint by numbers" + (f"  ({note})" if note else ""),
         f"Sheet: {_fmt(settings.sheet_w_mm)} x {_fmt(settings.sheet_h_mm)} mm",
-        f"Figure: {_fmt(fw)} x {_fmt(fh)} mm"
+        f"Piece: {_fmt(fw)} x {_fmt(fh)} mm"
         + (f", rotated {_fmt(pl.angle)} deg clockwise: {_fmt(pl.width)} x {_fmt(pl.height)} mm"
            if pl.angle else "")
         + f" at ({_fmt(pl.x)}, {_fmt(pl.y)}) mm on the sheet"

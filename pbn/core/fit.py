@@ -64,3 +64,17 @@ def best_fit(hull: np.ndarray, avail_w: float, avail_h: float, rotate: bool = Tr
     good = np.flatnonzero(scale >= scale.max() * (1 - 1e-4))
     i = good[np.argmin(np.abs(angles[good]))]
     return float(angles[i]) + 0.0, float(scale[i])
+
+
+def place(points_mm: np.ndarray, angle: float, sheet_w: float, sheet_h: float,
+          margin: float):
+    """Rotate `points_mm` (x, y; y down) by `angle` and center their bounding box on the
+    sheet. Returns (rotation matrix, offset, x, y, width, height, fits): a point p lands at
+    R @ p + offset, and (x, y, width, height) is the rotated bounding box on the sheet."""
+    R = rotation_matrix(angle)
+    q = np.asarray(points_mm, dtype=np.float64) @ R.T
+    lo, hi = q.min(axis=0), q.max(axis=0)
+    w, h = hi - lo
+    x, y = (sheet_w - w) / 2, (sheet_h - h) / 2
+    fits = w + 2 * margin <= sheet_w + 1e-6 and h + 2 * margin <= sheet_h + 1e-6
+    return R, np.array([x, y]) - lo, float(x), float(y), float(w), float(h), bool(fits)

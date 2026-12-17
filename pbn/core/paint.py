@@ -1,7 +1,9 @@
-"""Hand edits of the label map: paint a color, fix (fill from the surroundings), fill a patch.
+"""Hand edits of the label map: paint a color, the magic brush (fill from the
+surroundings), erase, fill a patch.
 
-All functions take and return a (H, W) uint8 label map and leave EXCLUDED
-pixels (outside the figure) alone: the outline is the mask's job.
+All functions take and return a (H, W) uint8 label map. EXCLUDED pixels are outside the
+piece: painting with `grow` and erasing change which pixels those are, so the caller
+updates the mask to match; the other edits leave them alone.
 """
 from __future__ import annotations
 
@@ -13,10 +15,13 @@ from .model import EXCLUDED
 from .regions import FOUR
 
 
-def paint(labels: np.ndarray, area: np.ndarray, color: int) -> np.ndarray:
-    """Set the figure's pixels in `area` (bool) to `color`."""
+def paint(labels: np.ndarray, area: np.ndarray, color: int, grow: bool = False) -> np.ndarray:
+    """Set the piece's pixels in `area` (bool) to `color`; with `grow` also the pixels
+    outside the piece, which then become part of it."""
     labels = np.asarray(labels)
-    hit = np.asarray(area, dtype=bool) & (labels != EXCLUDED)
+    hit = np.asarray(area, dtype=bool)
+    if not grow:
+        hit = hit & (labels != EXCLUDED)
     if not hit.any():
         return labels
     out = labels.copy()
@@ -51,6 +56,19 @@ def fix(labels: np.ndarray, area: np.ndarray) -> np.ndarray:
     filled = fill_unknown(work)
     out = labels.copy()
     out[y0:y1, x0:x1][sub_hit] = filled[sub_hit]
+    return out
+
+
+def erase(labels: np.ndarray, area: np.ndarray) -> np.ndarray:
+    """Cut `area` out of the piece (its pixels become EXCLUDED)."""
+    labels = np.asarray(labels)
+    hit = np.asarray(area, dtype=bool) & (labels != EXCLUDED)
+    if not hit.any():
+        return labels
+    out = labels.copy()
+    out[hit] = EXCLUDED
+    if (out == EXCLUDED).all():
+        raise ValueError("That would remove the whole piece")
     return out
 
 

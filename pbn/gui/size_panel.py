@@ -1,4 +1,9 @@
-"""Physical size, sheet, paths, numbers and export."""
+"""Settings of the piece: resolution (Image step), size and sheet (Size step), numbers and
+paths (Export step).
+
+One object keeps the Settings; its widgets are shown on three pages, `resolution_page`,
+`size_page` and `export_page`.
+"""
 from __future__ import annotations
 
 import math
@@ -6,20 +11,24 @@ from dataclasses import replace
 
 import numpy as np
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QLabel, QPushButton, QSpinBox,
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QLabel, QPushButton,
                                QVBoxLayout, QWidget)
 
 from ..core.fit import best_fit, rotated_size
 from ..core.model import Settings
 from ..core.resample import METHODS, new_shape
+
+LARGE_PX = 3000  # images with a longer side are slow to work on
 from .widgets import hint, mm_spin, section
 
 
-class SizePanel(QWidget):
+class SizePanel(QObject):
     settingsChanged = Signal(object)  # Settings
     exportRequested = Signal()
+    colorKeyRequested = Signal()
     resampleRequested = Signal(float, str)  # factor, method
+    refitRequested = Signal()
 
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
@@ -33,15 +42,17 @@ class SizePanel(QWidget):
         self.fit_rotate = QCheckBox("Rotate to fit bigger")
         self.fit_rotate.setChecked(settings.fit_rotate)
         fit = QPushButton("Fit to sheet")
-        fit.clicked.connect(self._fit)
+        fit.clicked.connect(self.fit)
         self.sheet_w = mm_spin(settings.sheet_w_mm, 10, 5000, 10, 1)
         self.sheet_h = mm_spin(settings.sheet_h_mm, 10, 5000, 10, 1)
         self.margin = mm_spin(settings.margin_mm, 0, 500, 1, 1)
         self.info = QLabel()
         self.info.setWordWrap(True)
+        self.what = QLabel()
+        self.what.setWordWrap(True)
         form = QFormLayout()
-        form.addRow("Figure width", self.width)
-        form.addRow("Figure height", self.height)
+        form.addRow("Width", self.width)
+        form.addRow("Height", self.height)
         form.addRow("Rotation on sheet", self.rotation)
         form.addRow("", self.fit_rotate)
         form.addRow("", fit)
@@ -77,33 +88,27 @@ class SizePanel(QWidget):
         self.sheet_outline.setChecked(settings.sheet_outline)
         form = QFormLayout()
         form.addRow("", self.smooth)
-        form.addRow("Smoothing", self.smooth_px)
-        form.addRow("Path tolerance", self.simplify)
         form.addRow("", self.curves)
-        form.addRow("DXF curves as", self.dxf_curves)
-        form.addRow("", self.join_lines)
         form.addRow("", self.engrave_outline)
         form.addRow("", self.sheet_outline)
         cut_box = QWidget()
         cut_box.setLayout(form)
 
-        self.max_px = QSpinBox()
-        self.max_px.setRange(200, 8000)
-        self.max_px.setSingleStep(100)
-        self.max_px.setValue(settings.max_working_px)
-        self.max_px.setSuffix(" px")
-        form = QFormLayout()
-        form.addRow("Open at most", self.max_px)
-        res_box = QWidget()
-        res_box.setLayout(form)
-
-        self.factor = mm_spin(settings.resample_factor, 0.25, 8, 0.5, 2, " ×")
+        self.image_shape: tuple[int, int] | None = None
+        self.original_shape: tuple[int, int] | None = None
+        self.scale = 1.0
+        self.factor = mm_spin(settings.resample_factor, 0.1, 8, 0.25, 2, " ×")
         self.method = QComboBox()
         for key, label, _ in METHODS:
             self.method.addItem(label, key)
         self.method.setCurrentIndex(max(0, self.method.findData(settings.resample_method)))
         self.resample_info = QLabel()
-        resample_btn = QPushButton("Resample now")
+        self.resample_info.setWordWrap(True)
+        self.large = QLabel()
+        self.large.setWordWrap(True)
+        self.large.setStyleSheet("color: #e03040;")
+        self.large.setVisible(False)
+        resample_btn = QPushButton("Scale the image")
         resample_btn.clicked.connect(
             lambda: self.resampleRequested.emit(self.factor.value(), self.method.currentData()))
         form = QFormLayout()
@@ -111,48 +116,84 @@ class SizePanel(QWidget):
         form.addRow("Method", self.method)
         form.addRow("", self.resample_info)
         form.addRow("", resample_btn)
+        form.setContentsMargins(0, 0, 0, 0)
         resample_box = QWidget()
         resample_box.setLayout(form)
 
-        self.export_button = QPushButton("Export…")
+        self.export_button = QPushButton("Export laser files…")
+        self.export_button.setDefault(True)
         self.export_button.clicked.connect(self.exportRequested)
+        self.key_button = QPushButton("Save color key PDF (A4)…")
+        self.key_button.clicked.connect(self.colorKeyRequested)
 
-        lay = QVBoxLayout(self)
-        lay.addWidget(section("Size", size_box, self.info,
-                              hint("The size is that of the figure itself, not the whole image. "
-                                   "In the export the figure is rotated clockwise by the set "
-                                   "angle and centered on the sheet. Fit to sheet makes it as "
-                                   "big as the sheet allows, trying every angle when Rotate to "
-                                   "fit bigger is on.")))
+        # Page of the Size step.
+        self.size_page = QWidget()
+        lay = QVBoxLayout(self.size_page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(section("Size of the piece", self.what, size_box, self.info,
+                              hint("The piece is what gets cut out: the masked part, or the "
+                                   "whole image without a mask. Its width and height are those "
+                                   "of the masked part itself, so the background around it "
+                                   "does not count. In the export the piece is rotated "
+                                   "clockwise by the set angle and centered on the sheet. Fit "
+                                   "to sheet makes it as big as the sheet allows, trying every "
+                                   "angle when Rotate to fit bigger is on.")))
+        lay.addStretch()
+
+        # Page of the Image step: scale.
+        self.resample_section = section(
+            "Scale", self.large, resample_box,
+            hint("Makes the image bigger or smaller than it was when opened; the mask and "
+                 "colors are scaled with it. The factor is always relative to the image as "
+                 "opened, so scaling again replaces the earlier scale. "
+                 "Scale up a small image so the lines come out smoother, or scale down a big "
+                 "one so every step is faster. Smooth gives soft, smooth edges; Pixel blocks "
+                 "keeps every pixel as a hard n × n square, for pixel art. Re-applying the "
+                 "colors afterwards uses the scaled image. Can be undone."))
+        self.resolution_page = self.resample_section
+
+        # Page of the Export step.
+        advanced = QWidget()
+        form = QFormLayout(advanced)
+        form.addRow(QLabel("<b>Fine-tuning</b>"))
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("Smoothing", self.smooth_px)
+        form.addRow("Path tolerance", self.simplify)
+        form.addRow("DXF curves as", self.dxf_curves)
+        form.addRow("", self.join_lines)
+        self.export_page = QWidget()
+        lay = QVBoxLayout(self.export_page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.sheet_info = QLabel()
+        self.sheet_info.setWordWrap(True)
+        self.refit_button = QPushButton("Fit to sheet again")
+        self.refit_button.clicked.connect(self.refitRequested)
+        lay.addWidget(section("On the sheet", self.sheet_info, self.refit_button,
+                              hint("Editing the outline after the Size step keeps the scale, "
+                                   "so the piece can outgrow the sheet. Fit to sheet again "
+                                   "resizes it with the settings of the Size step: the sheet, "
+                                   "the margin, and Rotate to fit bigger or the set rotation.")))
         lay.addWidget(section("Number height", num_box,
-                              hint("Numbers are as big as fits in their region, within this "
+                              hint("Numbers are as big as fits in their patch, within this "
                                    "range. Numbers that don't fit at the smallest size are red "
                                    "in the previews: merge or remove those small patches.")))
         lay.addWidget(section("Paths", cut_box,
                               hint("Red: cut the outline. Blue: engrave the lines between "
                                    "colors. Black: engrave the numbers."),
-                              hint("Smoothing blurs each line along its length, so the pixel "
-                                   "steps disappear; raise it for upscaled pixel blocks (about "
-                                   "the block size). Path tolerance is how far the laser paths "
-                                   "may stray from the smoothed lines. Curves and long strokes "
-                                   "let the laser move without stopping at every point.")))
-        lay.addWidget(section("Working resolution", res_box,
-                              hint("Images are scaled down to this longest side when opened.")))
-        lay.addWidget(section("Upscale", resample_box,
-                              hint("Works on a finer grid: the image, mask and colors are "
-                                   "resampled, so lines get smoother and sizes in px get finer. "
-                                   "Pixel blocks makes every pixel an n × n block (factor 3: "
-                                   "3 × 3). The other methods interpolate the image, and the "
-                                   "mask and color borders are smoothed instead of blocky. "
-                                   "Re-applying the colors afterwards uses the smoother image. "
-                                   "Can be undone.")))
+                              advanced, hint(
+                                  "Smoothing blurs each line along its length, so the pixel "
+                                  "steps disappear; raise it for scaled-up pixel blocks (about "
+                                  "the block size). Path tolerance is how far the laser paths "
+                                  "may stray from the smoothed lines. Curves and long strokes "
+                                  "let the laser move without stopping at every point.")))
         lay.addWidget(self.export_button)
+        lay.addWidget(self.key_button)
         lay.addStretch()
 
         self.width.valueChanged.connect(self._from_width)
         self.height.valueChanged.connect(self._from_height)
         for w in (self.sheet_w, self.sheet_h, self.margin, self.min_font, self.max_font,
-                  self.simplify, self.max_px, self.rotation, self.smooth_px):
+                  self.simplify, self.rotation, self.smooth_px):
             w.valueChanged.connect(self._emit)
         for w in (self.smooth, self.engrave_outline, self.sheet_outline, self.fit_rotate,
                   self.curves, self.join_lines):
@@ -166,10 +207,14 @@ class SizePanel(QWidget):
         self.set_figure(None, None)
 
     # ------------------------------------------------------------ public
-    def set_figure(self, shape, hull) -> None:
-        """The figure's bounding box (h, w) and convex hull in px, or None without an image."""
+    def set_figure(self, shape, hull, masked: bool = False) -> None:
+        """The piece's bounding box (h, w) and convex hull in px, or None without an image;
+        `masked`: the piece is a masked part of the image, not all of it."""
         self.shape = tuple(shape[:2]) if shape is not None else None
         self.hull = hull
+        self.what.setText("" if self.shape is None else
+                          "Sizing <b>the masked part</b> of the image." if masked else
+                          "Sizing <b>the whole image</b> (no mask).")
         self.height.setEnabled(self.shape is not None)
         self._sync_height()
         self._update_info()
@@ -178,7 +223,7 @@ class SizePanel(QWidget):
         self._settings = settings
         widgets = (self.width, self.height, self.rotation, self.fit_rotate, self.sheet_w, self.sheet_h, self.margin,
                    self.min_font, self.max_font, self.simplify, self.smooth,
-                   self.engrave_outline, self.sheet_outline, self.max_px, self.factor,
+                   self.engrave_outline, self.sheet_outline, self.factor,
                    self.method, self.smooth_px, self.curves, self.join_lines, self.dxf_curves)
         for w in widgets:
             w.blockSignals(True)
@@ -198,7 +243,6 @@ class SizePanel(QWidget):
         self.dxf_curves.setCurrentIndex(max(0, self.dxf_curves.findData(settings.dxf_curves)))
         self.engrave_outline.setChecked(settings.engrave_outline)
         self.sheet_outline.setChecked(settings.sheet_outline)
-        self.max_px.setValue(settings.max_working_px)
         self.factor.setValue(settings.resample_factor)
         self.method.setCurrentIndex(max(0, self.method.findData(settings.resample_method)))
         for w in widgets:
@@ -217,7 +261,7 @@ class SizePanel(QWidget):
             smooth_px=self.smooth_px.value(), curves=self.curves.isChecked(),
             join_lines=self.join_lines.isChecked(), dxf_curves=self.dxf_curves.currentData(),
             engrave_outline=self.engrave_outline.isChecked(),
-            sheet_outline=self.sheet_outline.isChecked(), max_working_px=self.max_px.value(),
+            sheet_outline=self.sheet_outline.isChecked(),
             resample_factor=self.factor.value(), resample_method=self.method.currentData())
 
     # ------------------------------------------------------------ internals
@@ -247,7 +291,7 @@ class SizePanel(QWidget):
         self._emit()
 
     def _footprint(self) -> tuple[float, float]:
-        """Size (mm) of the rotated figure's bounding box on the sheet."""
+        """Size (mm) of the rotated piece's bounding box on the sheet."""
         w, h = self.width.value(), self.height.value()
         if self.hull is None or not self.shape:
             return w, h
@@ -255,7 +299,8 @@ class SizePanel(QWidget):
         mm = w / self.shape[1]
         return fw * mm, fh * mm
 
-    def _fit(self):
+    def fit(self):
+        """Make the piece as big as the sheet allows, with the rotation settings."""
         aw = self.sheet_w.value() - 2 * self.margin.value()
         ah = self.sheet_h.value() - 2 * self.margin.value()
         if self.hull is None or not self.shape:
@@ -277,27 +322,65 @@ class SizePanel(QWidget):
         self._sync_height()
         self._emit()
 
+    def summary(self) -> tuple[str, bool]:
+        """Short size text for the status bar, and whether it fits the sheet."""
+        fw, fh = self._footprint()
+        m = 2 * self.margin.value()
+        fits = fw + m <= self.sheet_w.value() + 1e-6 and fh + m <= self.sheet_h.value() + 1e-6
+        return f"{self.width.value():.0f} × {self.height.value():.0f} mm", fits
+
     def _update_info(self):
         w, h = self.width.value(), self.height.value()
         fw, fh = self._footprint()
         m = 2 * self.margin.value()
         fits = fw + m <= self.sheet_w.value() + 1e-6 and fh + m <= self.sheet_h.value() + 1e-6
-        txt = f"Figure: {w:.1f} × {h:.1f} mm"
+        txt = f"Piece: {w:.1f} × {h:.1f} mm"
         if self.rotation.value():
             txt += f", rotated: {fw:.1f} × {fh:.1f} mm"
         txt += f" on a {self.sheet_w.value():.0f} × {self.sheet_h.value():.0f} mm sheet"
         if self.shape:
-            txt += (f"<br>Figure: {self.shape[1]} × {self.shape[0]} px, "
+            txt += (f"<br>In the image: {self.shape[1]} × {self.shape[0]} px, "
                     f"{w / self.shape[1]:.3f} mm per px")
         if not fits:
             txt += "<br><span style='color:#e03040'><b>Does not fit the sheet with the margin.</b></span>"
         self.info.setText(txt)
-        if self.shape:
-            h2, w2 = new_shape(self.shape, self.factor.value())
-            self.resample_info.setText(f"Figure {self.shape[1]} × {self.shape[0]} → "
-                                       f"{w2} × {h2} px, {w / w2:.3f} mm per px")
-        else:
+        short = f"Piece: {w:.1f} × {h:.1f} mm on a {self.sheet_w.value():.0f} × " \
+                f"{self.sheet_h.value():.0f} mm sheet, {self.margin.value():g} mm margin."
+        if not fits:
+            short += "<br><span style='color:#e03040'><b>Does not fit the sheet.</b></span>"
+        self.sheet_info.setText(short)
+        self._update_scale_info()
+
+    def set_image_shape(self, shape, original=None, scale: float = 1.0) -> None:
+        """Size (h, w) of the working image, of the image as opened, and the scale between
+        them; None without an image."""
+        self.image_shape = tuple(shape[:2]) if shape is not None else None
+        self.original_shape = tuple(original[:2]) if original is not None else self.image_shape
+        self.scale = scale
+        big = self.image_shape is not None and max(self.image_shape) > LARGE_PX
+        if big:
+            h, w = self.image_shape
+            self.large.setText(f"<b>This image is large ({w} × {h} px).</b> Every step will be "
+                               f"slow; scale it down, for instance to "
+                               f"{2000 / max(self.original_shape):.2g}× (2000 px).")
+        self.large.setVisible(big)
+        self._update_scale_info()
+
+    def _update_scale_info(self):
+        if not self.image_shape:
             self.resample_info.setText("")
+            return
+        oh, ow = self.original_shape
+        h2, w2 = new_shape(self.original_shape, self.factor.value())
+        txt = f"Opened at {ow} × {oh} px"
+        if abs(self.scale - 1) > 1e-9:
+            h, w = self.image_shape
+            txt += f", now scaled {self.scale:g}× to {w} × {h} px"
+        txt += f".<br>{self.factor.value():g}× gives {w2} × {h2} px"
+        if self.shape:
+            txt += (f", {self.width.value() / (self.shape[1] * w2 / self.image_shape[1]):.3f} "
+                    f"mm per px")
+        self.resample_info.setText(txt + ".")
 
     def _emit(self, *_):
         self._settings = self.settings()

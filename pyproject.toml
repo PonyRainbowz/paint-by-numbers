@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pbn"
 version = "0.1.0"
-description = "Turn an image into a laser-cut and engraved paint-by-numbers piece"
+description = "Patchwork: turn an image into a laser-cut and engraved paint-by-numbers piece"
 requires-python = ">=3.11"
 dependencies = [
     "numpy",
@@ -23,6 +23,7 @@ dependencies = [
 dev = ["pytest"]
 
 [project.scripts]
+patchwork = "pbn.__main__:main"
 pbn = "pbn.__main__:main"
 
 [tool.setuptools.packages.find]
