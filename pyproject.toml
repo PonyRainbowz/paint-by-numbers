@@ -10,11 +10,9 @@ requires-python = ">=3.11"
 dependencies = [
     "numpy",
     "scipy",
-    "scikit-image",
-    "scikit-learn",
     "opencv-python-headless",
     "pillow",
-    "PySide6",
+    "PySide6-Essentials",
     "ezdxf",
     "shapely>=2",
 ]

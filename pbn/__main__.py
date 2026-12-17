@@ -37,6 +37,10 @@ def _carry_over_settings() -> None:
 
 
 def main() -> int:
+    if len(sys.argv) > 2 and sys.argv[1] == "--selftest":
+        from .selftest import run
+
+        return run(sys.argv[2])
     _clean_snap_environment()
 
     from PySide6.QtWidgets import QApplication

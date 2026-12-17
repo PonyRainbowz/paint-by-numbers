@@ -6,3 +6,7 @@ __pycache__/
 out/
 *.jpg
 *.png
+build/
+dist/
+.build-venv/
+*.patchwork

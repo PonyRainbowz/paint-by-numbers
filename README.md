@@ -66,7 +66,11 @@ Mouse: the wheel zooms; drag with the middle button to pan (with any tool), with
 - `name_colors.png`, `name_colors.txt`: the color key, with the number of patches and the area per color.
 - `name_colors.pdf`: the color key on A4 to print: a swatch, number, hex and RGB code, patch count, area and a check box per color. **File > Save color key PDF** (Ctrl+P) saves it on its own.
 
-## Run
+## Windows
+
+Download `Patchwork-windows.zip` from the [Releases](../../releases) page, unzip it anywhere and run `Patchwork\Patchwork.exe`. Nothing needs to be installed. Windows may warn that the app is from an unknown publisher (it is not signed): click **More info**, then **Run anyway**.
+
+## Run from source (Linux, macOS, Windows)
 
 ```bash
 python3 -m venv .venv
@@ -75,6 +79,13 @@ python3 -m venv .venv
 ```
 
 Tests: `.venv/bin/pytest`
+
+## Building the Windows version
+
+- **On GitHub**: push a version tag, e.g. `git tag v1.0 && git push origin v1.0`. The *Windows build* workflow (`.github/workflows/windows.yml`) builds, tests and zips the app on a Windows machine and attaches `Patchwork-windows.zip` to a release of that tag. It can also be started by hand on the Actions tab; the zip is then a download on the run's page.
+- **On a Windows PC**: install Python 3.11 or newer from python.org, then run `packaging\build_windows.bat` in the repository. It makes a clean environment in `.build-venv`, builds with PyInstaller, runs the self-test and writes `dist\Patchwork-windows.zip`.
+
+`packaging/patchwork.spec` is the PyInstaller setup; the same spec builds a Linux version (`pyinstaller packaging/patchwork.spec` gives `dist/Patchwork/Patchwork`). `Patchwork --selftest DIR` runs every step on a generated image without a window and writes the results and `selftest.log` to DIR; exit code 0 means everything works.
 
 ## Layout
 

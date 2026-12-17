@@ -1,0 +1,38 @@
+# Builds the Windows version. On a version tag (git tag v1.0 && git push origin v1.0) the
+# zip is attached to a GitHub release of that tag; a manual run ("Run workflow" on the
+# Actions tab) only keeps the zip as a download on the run's page.
+name: Windows build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # to create the release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and test
+        shell: cmd
+        env:
+          PYTHON: python
+        run: packaging\build_windows.bat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Patchwork-windows
+          path: dist/Patchwork-windows.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/Patchwork-windows.zip
+          --title "Patchwork $GITHUB_REF_NAME" --generate-notes

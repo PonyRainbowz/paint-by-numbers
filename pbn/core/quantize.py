@@ -4,7 +4,6 @@ from __future__ import annotations
 import cv2
 import numpy as np
 from PIL import Image
-from skimage.color import lab2rgb, rgb2lab
 
 from .model import RGB, as_rgb, palette_array
 
@@ -35,20 +34,49 @@ def prefilter(image: np.ndarray, strength: int) -> np.ndarray:
     return cv2.bilateralFilter(image, d, 10 * strength + 20, strength * 2 + 3)
 
 
+# sRGB <-> CIELAB with the D65 white point (the same formulas as scikit-image).
+_RGB2XYZ = np.array([[0.412453, 0.357580, 0.180423],
+                     [0.212671, 0.715160, 0.072169],
+                     [0.019334, 0.119193, 0.950227]])
+_XYZ2RGB = np.linalg.inv(_RGB2XYZ)
+_WHITE = np.array([0.95047, 1.0, 1.08883])
+
+
 def to_lab(rgb: np.ndarray) -> np.ndarray:
-    return rgb2lab(np.asarray(rgb, dtype=np.uint8).reshape(-1, 1, 3)).reshape(-1, 3)
+    """CIELAB (n, 3) of uint8 RGB colors of any shape (..., 3)."""
+    c = np.asarray(rgb, dtype=np.uint8).reshape(-1, 3) / 255.0
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    xyz = c @ _RGB2XYZ.T / _WHITE
+    f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16 / 116)
+    return np.stack([116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]),
+                     200 * (f[:, 1] - f[:, 2])], axis=1)
+
+
+def lab_to_rgb(lab: np.ndarray) -> np.ndarray:
+    """RGB in 0..1 (n, 3) of CIELAB colors (..., 3), clipped to the sRGB range."""
+    lab = np.asarray(lab, dtype=np.float64).reshape(-1, 3)
+    fy = (lab[:, 0] + 16) / 116
+    f = np.stack([fy + lab[:, 1] / 500, fy, fy - lab[:, 2] / 200], axis=1)
+    xyz = np.where(f > 0.2068966, f ** 3, (f - 16 / 116) / 7.787) * _WHITE
+    c = np.clip(xyz @ _XYZ2RGB.T, 0, None)
+    c = np.where(c > 0.0031308, 1.055 * c ** (1 / 2.4) - 0.055, 12.92 * c)
+    return np.clip(c, 0, 1)
 
 
 def nearest(image: np.ndarray, palette) -> np.ndarray:
     """Label every pixel with the perceptually nearest palette color (CIELAB)."""
     pal = to_lab(palette_array(palette))
-    lab = to_lab(image.reshape(-1, 3))
+    return _nearest_lab(to_lab(image.reshape(-1, 3)), pal).reshape(image.shape[:2])
+
+
+def _nearest_lab(lab: np.ndarray, pal: np.ndarray) -> np.ndarray:
+    """Index of the nearest of the Lab colors `pal` for every Lab color in `lab`."""
     labels = np.empty(len(lab), dtype=np.uint8)
     step = 1 << 18
     for i in range(0, len(lab), step):
         d = ((lab[i:i + step, None, :] - pal[None]) ** 2).sum(-1)
         labels[i:i + step] = d.argmin(1)
-    return labels.reshape(image.shape[:2])
+    return labels
 
 
 def representative(image: np.ndarray, labels: np.ndarray, k: int, mode: str) -> list[RGB]:
@@ -71,18 +99,22 @@ def representative(image: np.ndarray, labels: np.ndarray, k: int, mode: str) -> 
             out.append(as_rgb(px[mask].mean(axis=0)))
         else:  # mean, averaged in Lab for perceptual correctness
             mean_lab = to_lab(px[:: max(1, len(px) // 50000)]).mean(axis=0)
-            out.append(as_rgb(lab2rgb(mean_lab.reshape(1, 1, 3)).reshape(3) * 255))
+            out.append(as_rgb(lab_to_rgb(mean_lab)[0] * 255))
     return out
 
 
 def kmeans(image: np.ndarray, k: int, mode: str = "mean", seed: int = 0) -> tuple[np.ndarray, list[RGB]]:
-    from sklearn.cluster import MiniBatchKMeans
-
+    """K-means in CIELAB on a sample of the pixels (k-means++ start, best of 2 runs); every
+    pixel then gets the nearest center."""
     lab = to_lab(image.reshape(-1, 3))
     rng = np.random.default_rng(seed)
     sample = lab[rng.choice(len(lab), size=min(len(lab), 60000), replace=False)]
-    km = MiniBatchKMeans(n_clusters=k, random_state=seed, n_init=4, batch_size=4096).fit(sample)
-    labels = km.predict(lab).astype(np.uint8).reshape(image.shape[:2])
+    k = min(k, len(np.unique(sample.round(3), axis=0)))
+    cv2.setRNGSeed(seed)
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 100, 0.01)
+    _, _, centers = cv2.kmeans(sample.astype(np.float32), k, None, criteria, 2,
+                               cv2.KMEANS_PP_CENTERS)
+    labels = _nearest_lab(lab, centers.astype(np.float64)).reshape(image.shape[:2])
     return labels, representative(image, labels, k, mode)
 
 
